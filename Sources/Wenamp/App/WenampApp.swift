@@ -28,8 +28,9 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
     let syncedLyricsService: SyncedLyricsService
     let equalizerService: EqualizerService
     let scrobblingCoordinator: ScrobblingCoordinator
+    let playbackCoordinator: WenampPlaybackCoordinator
 
-    private var mainWindowController: WenampBootstrapWindowController?
+    private var windowCoordinator: WenampWindowCoordinator?
     private var wasPlayingBeforeSleep = false
 
     override init() {
@@ -74,6 +75,12 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
             mixTracklistParser: mixParser
         )
 
+        let lyrics = SyncedLyricsService(providers: [
+            YTMusicSyncedProvider(client: client),
+            LRCLibProvider(),
+        ])
+        let eq = EqualizerService.shared
+
         self.authService = auth
         self.webKitManager = webkit
         self.playerService = player
@@ -82,18 +89,27 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         self.ytMusicClient = client
         self.youTubeClient = ytClient
         self.accountService = account
-        self.syncedLyricsService = SyncedLyricsService(providers: [
-            YTMusicSyncedProvider(client: client),
-            LRCLibProvider(),
-        ])
-        self.equalizerService = EqualizerService.shared
+        self.syncedLyricsService = lyrics
+        self.equalizerService = eq
         self.scrobblingCoordinator = scrobbling
+        self.playbackCoordinator = WenampPlaybackCoordinator(
+            authService: auth,
+            accountService: account,
+            webKitManager: webkit,
+            ytMusicClient: client,
+            playerService: player,
+            equalizerService: eq,
+            syncedLyricsService: lyrics
+        )
 
         super.init()
     }
 
     func applicationDidFinishLaunching(_: Notification) {
         DiagnosticsLogger.app.info("WenampAppDelegate: applicationDidFinishLaunching")
+        if let appIcon = WenampBrandAssets.appMarkImage() {
+            NSApplication.shared.applicationIconImage = appIcon
+        }
         self.buildMainMenu()
 
         if Bundle.main.bundleIdentifier != nil {
@@ -109,17 +125,9 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         self.scrobblingCoordinator.startMonitoring()
         self.registerSleepWakeNotifications()
 
-        let controller = WenampBootstrapWindowController(
-            authService: self.authService,
-            accountService: self.accountService,
-            webKitManager: self.webKitManager,
-            ytMusicClient: self.ytMusicClient,
-            playerService: self.playerService,
-            equalizerService: self.equalizerService
-        )
-        self.mainWindowController = controller
-        controller.showWindow(nil)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        let coordinator = WenampWindowCoordinator(playbackCoordinator: self.playbackCoordinator)
+        self.windowCoordinator = coordinator
+        coordinator.showInitialWindows()
 
         Task { @MainActor in
             await self.authService.checkLoginStatus()
@@ -127,9 +135,11 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
                 self.accountService.authenticationIdentityDidChange()
                 await self.accountService.fetchAccounts()
             }
-            self.playerService.restoreQueueFromPersistence()
-            self.mainWindowController?.syncSingletonWebViewHost()
-            self.mainWindowController?.refreshUI()
+            _ = self.playerService.restoreQueueFromPersistence()
+            self.playbackCoordinator.syncInitialRestoredQueue()
+            self.windowCoordinator?.syncSingletonWebViewHost()
+            self.windowCoordinator?.workspaceController.refreshAll()
+            self.windowCoordinator?.workspaceController.loadInitialContentIfNeeded()
         }
     }
 
@@ -138,8 +148,7 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
     }
 
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
-        self.mainWindowController?.showWindow(nil)
-        self.mainWindowController?.window?.makeKeyAndOrderFront(nil)
+        self.windowCoordinator?.showAllCoreWindows()
         return true
     }
 
@@ -154,16 +163,22 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
     func applicationDidBecomeActive(_: Notification) {
         SingletonPlayerWebView.shared.endBackgroundMediaControlReassertion()
         SingletonPlayerWebView.shared.reassertMediaControlOverride()
+        self.equalizerService.refreshPermissionStatus()
     }
 
     func application(_: NSApplication, open urls: [URL]) {
+        var fileURLs: [URL] = []
         for url in urls {
-            guard let parsed = URLHandler.parse(url) else { continue }
-            if case let .song(videoId) = parsed {
-                Task { @MainActor in
-                    await self.playerService.play(videoId: videoId)
-                }
+            if url.isFileURL {
+                fileURLs.append(url)
+            } else if let parsed = URLHandler.parse(url), case let .song(videoId) = parsed {
+                self.playbackCoordinator.openURLString(videoId)
+            } else {
+                self.playbackCoordinator.openURLString(url.absoluteString)
             }
+        }
+        if !fileURLs.isEmpty {
+            self.windowCoordinator?.handleIncomingURLs(fileURLs)
         }
     }
 
@@ -173,24 +188,36 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
     }
 
     @objc private func systemWillSleep(_: Notification) {
-        self.wasPlayingBeforeSleep = self.playerService.isPlaying
+        self.wasPlayingBeforeSleep = self.playbackCoordinator.isPlaying
         if self.wasPlayingBeforeSleep {
-            SingletonPlayerWebView.shared.pause()
+            self.playbackCoordinator.pause()
         }
     }
 
     private func buildMainMenu() {
         let mainMenu = NSMenu()
 
+        // App menu
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Wenamp", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(self.menuItem("About Wenamp", #selector(self.menuAbout), key: ""))
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Wenamp", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: "Quit Wenamp", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
 
+        // File menu
+        let fileMenuItem = NSMenuItem()
+        mainMenu.addItem(fileMenuItem)
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(self.menuItem("Open Audio / Playlist / Skin...", #selector(self.menuOpenFiles), key: "o"))
+        fileMenu.addItem(self.menuItem("Open YouTube URL...", #selector(self.menuOpenURL), key: "u"))
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(self.menuItem("Track Info", #selector(self.menuTrackInfo), key: "i"))
+        fileMenuItem.submenu = fileMenu
+
+        // Edit menu
         let editMenuItem = NSMenuItem()
         mainMenu.addItem(editMenuItem)
         let editMenu = NSMenu(title: "Edit")
@@ -200,19 +227,62 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
 
+        // Playback menu
+        let playbackMenuItem = NSMenuItem()
+        mainMenu.addItem(playbackMenuItem)
+        let playbackMenu = NSMenu(title: "Playback")
+        playbackMenu.addItem(self.menuItem("Play / Pause", #selector(self.menuPlayPause), key: ""))
+        playbackMenu.addItem(self.menuItem("Stop", #selector(self.menuStop), key: ""))
+        playbackMenu.addItem(self.menuItem("Previous Track", #selector(self.menuPrev), key: ""))
+        playbackMenu.addItem(self.menuItem("Next Track", #selector(self.menuNext), key: ""))
+        playbackMenu.addItem(.separator())
+        playbackMenu.addItem(self.menuItem("Jump to File...", #selector(self.menuJump), key: "j"))
+        playbackMenuItem.submenu = playbackMenu
+
+        // Window menu
         let windowMenuItem = NSMenuItem()
         mainMenu.addItem(windowMenuItem)
         let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Show Wenamp", action: #selector(self.showMainWindowAction), keyEquivalent: "0")
+        windowMenu.addItem(self.menuItem("Show Wenamp", #selector(self.menuShowAll), key: "0"))
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(self.menuItem("Toggle Equalizer Drawer", #selector(self.menuToggleEQ), key: ""))
+        windowMenu.addItem(self.menuItem("Show Queue", #selector(self.menuTogglePL), key: ""))
+        windowMenu.addItem(self.menuItem("Show Media Library", #selector(self.menuToggleML), key: ""))
+        windowMenu.addItem(self.menuItem("Show Synced Lyrics", #selector(self.menuToggleLyrics), key: ""))
+        windowMenu.addItem(.separator())
+        let doubleItem = self.menuItem("Toggle Large Scale", #selector(self.menuToggleDouble), key: "D")
+        windowMenu.addItem(doubleItem)
+        windowMenu.addItem(self.menuItem("Always on Top", #selector(self.menuToggleTop), key: "t"))
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(self.menuItem("Skin Switcher...", #selector(self.menuSkins), key: ""))
         windowMenuItem.submenu = windowMenu
 
         NSApplication.shared.mainMenu = mainMenu
     }
 
-    @objc private func showMainWindowAction() {
-        self.mainWindowController?.showWindow(nil)
-        self.mainWindowController?.window?.makeKeyAndOrderFront(nil)
+    private func menuItem(_ title: String, _ sel: Selector, key: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: sel, keyEquivalent: key)
+        item.target = self
+        return item
     }
+
+    @objc private func menuAbout() { self.windowCoordinator?.showAboutPanel() }
+    @objc private func menuOpenFiles() { self.windowCoordinator?.presentOpenFilePicker() }
+    @objc private func menuOpenURL() { self.windowCoordinator?.presentAddYouTubeURLPrompt() }
+    @objc private func menuTrackInfo() { self.windowCoordinator?.showTrackInfoAlert() }
+    @objc private func menuPlayPause() { self.playbackCoordinator.playPause() }
+    @objc private func menuStop() { self.playbackCoordinator.stop() }
+    @objc private func menuPrev() { self.playbackCoordinator.previous() }
+    @objc private func menuNext() { self.playbackCoordinator.next() }
+    @objc private func menuJump() { self.windowCoordinator?.openJumpToFile() }
+    @objc private func menuShowAll() { self.windowCoordinator?.showAllCoreWindows() }
+    @objc private func menuToggleEQ() { self.windowCoordinator?.toggleEqualizer() }
+    @objc private func menuTogglePL() { self.windowCoordinator?.togglePlaylist() }
+    @objc private func menuToggleML() { self.windowCoordinator?.toggleMediaLibrary() }
+    @objc private func menuToggleLyrics() { self.windowCoordinator?.toggleLyrics() }
+    @objc private func menuToggleDouble() { self.windowCoordinator?.toggleDoubleSize() }
+    @objc private func menuToggleTop() { self.windowCoordinator?.toggleAlwaysOnTop() }
+    @objc private func menuSkins() { self.windowCoordinator?.openSkinSwitcher() }
 
     nonisolated func userNotificationCenter(
         _: UNUserNotificationCenter,

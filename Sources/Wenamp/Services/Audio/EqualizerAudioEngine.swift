@@ -1,3 +1,4 @@
+import AudioDSP
 import AudioToolbox
 import CoreAudio
 import Foundation
@@ -5,15 +6,23 @@ import Synchronization
 
 final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
     private static let fallbackSampleRate: Float64 = 48000
-
     private static let tapChannelCount: Int = 2
 
     struct RenderParameters: Equatable {
         let preampLinear: Float
         let wetMixTarget: Float
+        let balanceLeftGain: Float
+        let balanceRightGain: Float
 
-        static let unity = Self(preampLinear: 1, wetMixTarget: 1)
+        static let unity = Self(
+            preampLinear: 1,
+            wetMixTarget: 1,
+            balanceLeftGain: 1,
+            balanceRightGain: 1
+        )
     }
+
+    let ringBuffer = AudioRingBuffer(capacity: 4096)
 
     private(set) var isRunning: Bool = false
 
@@ -24,11 +33,8 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
     }
 
     private let tapHelper = ProcessTapHelper()
-
     private var ioProcID: AudioDeviceIOProcID?
-
     private var renderFormat: AudioStreamBasicDescription?
-
     private let filters: [BiquadFilter]
 
     private let parameterSlots: UnsafeMutablePointer<RenderParameters>
@@ -39,6 +45,7 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
     private var cachedRenderParameters = RenderParameters.unity
 
     private var wetMix: Float = 1
+    private var currentSampleRate: Float = 48000
 
     private var envStereo: Float = 0
     private var envMono: Float = 0
@@ -46,7 +53,6 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
     private var limiterGainMono: Float = 1
 
     private let bands: [EQBand]
-
     private let logger = DiagnosticsLogger.equalizer
 
     init(bands: [EQBand] = EQBand.defaultBands) {
@@ -72,7 +78,6 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
         guard !self.isRunning else { return .success(()) }
 
         self.hasObservedAudioStorage.store(false, ordering: .releasing)
-
         self.envStereo = 0
         self.envMono = 0
         self.limiterGainStereo = 1
@@ -102,13 +107,14 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
             self.tapHelper.stop()
             return .failure(.invalidTapFormat)
         }
+        self.currentSampleRate = Float(sampleRate)
         let format = Self.stereoFloat32NonInterleaved(sampleRate: sampleRate)
         self.renderFormat = format
 
         let selfRef = Unmanaged.passUnretained(self).toOpaque()
         var procID: AudioDeviceIOProcID?
         let createStatus = AudioDeviceCreateIOProcID(
-            aggregateID, kasetEQIOProc, selfRef, &procID
+            aggregateID, wenampEQIOProc, selfRef, &procID
         )
         guard createStatus == noErr, let procID else {
             self.logger.error("AudioDeviceCreateIOProcID failed: \(createStatus)")
@@ -144,14 +150,21 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
         self.renderFormat = nil
         self.isRunning = false
         self.hasObservedAudioStorage.store(false, ordering: .releasing)
+        self.ringBuffer.clear()
     }
 
     func apply(settings: EQSettings) {
         let sampleRate = Float(self.renderFormat?.mSampleRate ?? Self.fallbackSampleRate)
         let totalGainDB = settings.preampDB + settings.autoTrimDB
+        let balance = min(1, max(-1, settings.stereoBalance))
+        let leftGain: Float = balance > 0 ? (1 - balance) : 1
+        let rightGain: Float = balance < 0 ? (1 + balance) : 1
+
         let params = RenderParameters(
             preampLinear: powf(10, totalGainDB / 20),
-            wetMixTarget: settings.isEnabled ? 1 : 0
+            wetMixTarget: settings.isEnabled ? 1 : 0,
+            balanceLeftGain: leftGain,
+            balanceRightGain: rightGain
         )
         self.parameterWriterLock.lock()
         let published = self.writerParameterSlot
@@ -164,6 +177,7 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
         self.publishedParameterSlot.store(nextSlot, ordering: .sequentiallyConsistent)
         self.writerParameterSlot = nextSlot
         self.parameterWriterLock.unlock()
+
         for (index, band) in self.bands.enumerated() {
             guard index < settings.bandGainsDB.count else { break }
             let gainDB = settings.bandGainsDB[index]
@@ -223,6 +237,8 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
 
         let publishedParams = self.readPublishedRenderParameters()
         let gain = publishedParams.preampLinear
+        let balL = publishedParams.balanceLeftGain
+        let balR = publishedParams.balanceRightGain
         var mix = self.wetMix
         let target = publishedParams.wetMixTarget
         let filters = self.filters
@@ -256,11 +272,17 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
                 let (wetL, wetR) = Self.limiterProcessStereo(
                     left: lSample, right: rSample, envelope: &env, gain: &gR
                 )
-                leftPtr[index] = dryLeft[index] * (1 - mix) + wetL * mix
-                rightPtr[index] = dryRight[index] * (1 - mix) + wetR * mix
+                leftPtr[index] = (dryLeft[index] * (1 - mix) + wetL * mix) * balL
+                rightPtr[index] = (dryRight[index] * (1 - mix) + wetR * mix) * balR
             }
             self.envStereo = env
             self.limiterGainStereo = gR
+            self.ringBuffer.writeStereo(
+                left: leftPtr,
+                right: rightPtr,
+                frameCount: frames,
+                sampleRate: self.currentSampleRate
+            )
         } else if channelCount == 1 {
             guard let ptr = mutableOutput[0].mData?
                 .bindMemory(to: Float.self, capacity: frames),
@@ -283,6 +305,11 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
             }
             self.envMono = env
             self.limiterGainMono = gm
+            self.ringBuffer.writeMono(
+                samples: ptr,
+                frameCount: frames,
+                sampleRate: self.currentSampleRate
+            )
         }
 
         self.wetMix = mix
@@ -309,7 +336,6 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
     }
 
     private static let crossfadeAlpha: Float = 0.002
-
     private static let limiterThreshold: Float = 0.99
     private static let limiterAttackCoeff: Float = 0.959
     private static let limiterReleaseCoeff: Float = 0.9999
@@ -400,28 +426,27 @@ final class EqualizerAudioEngine: EqualizerAudioEngineProtocol {
         var userFacingMessage: String {
             switch self {
             case .tap(.noAudioSource):
-                String(localized: "The equalizer activates as soon as you start playback.")
+                "The equalizer activates as soon as you start playback."
             case let .tap(.tapCreation(status)):
-                String(localized: "Couldn't capture Kaset's audio (status \(status)). Check Screen & System Audio Recording permission in System Settings.")
+                "Could not capture Wenamp's audio (status \(status)). Allow Screen & System Audio Recording in System Settings."
             case .tap(.permissionDenied):
-                String(localized: "Open System Settings → Privacy & Security → Screen & System Audio Recording and enable Kaset, then toggle the equalizer on again.")
+                "Allow Screen & System Audio Recording for Wenamp in System Settings to enable live 10-band EQ and the spectrum analyzer."
             case .tap(.aggregateDeviceCreation):
-                String(localized: "Couldn't create the equalizer audio device. Restarting Kaset usually fixes this.")
+                "Could not create the equalizer audio device. Restarting Wenamp usually fixes this."
             case .tap(.unsupportedOS):
-                String(localized: "The equalizer requires macOS 14.2 or later.")
+                "The equalizer requires macOS 14.2 or later."
             case .invalidTapFormat:
-                String(localized: "The system didn't report a valid audio format for Kaset's output. Try disabling the equalizer, starting playback, then enabling it again.")
+                "The system did not report a valid audio format for Wenamp's output."
             case let .ioProcInstall(status):
-                String(localized: "Couldn't install the audio I/O proc (\(status)).")
+                "Could not install the audio I/O proc (\(status))."
             case let .engineStart(detail):
-                String(localized: "Audio engine failed to start: \(detail)")
+                "Audio engine failed to start: \(detail)"
             }
         }
     }
 }
 
-// swiftlint:disable:next function_parameter_count
-private func kasetEQIOProc(
+private func wenampEQIOProc(
     inDevice _: AudioObjectID,
     inNow _: UnsafePointer<AudioTimeStamp>,
     inInputData: UnsafePointer<AudioBufferList>,

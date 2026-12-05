@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="256" viewBox="0 0 440 128" role="img" aria-labelledby="title">
+  <title id="title">Wenamp primary logo</title>
+  <defs>
+    <linearGradient id="chassis" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="50%" stop-color="#3D4657"/>
+      <stop offset="50%" stop-color="#0C0E13"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="439" height="127" rx="1.5" fill="#1E222A" stroke="url(#chassis)"/>
+  <defs>
+    <linearGradient id="inset" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="50%" stop-color="#0C0E13"/>
+      <stop offset="50%" stop-color="#3D4657"/>
+    </linearGradient>
+  </defs>
+  <rect x="41" y="28.5" width="71" height="71" rx="1.5" fill="#0A0D10" stroke="url(#inset)"/>
+  <svg x="51.5" y="47.5" width="50" height="33" viewBox="0 0 64 42" aria-hidden="true"><path fill="#34E878" d="M1 2H12L21 27L28 13H36L43 27L52 2H63L49 40H40L32 25L24 40H15Z" /></svg>
+  <g transform="translate(134.5 46)"><path transform="translate(0 0)" fill="#DDE3EC" fill-rule="evenodd" d="M0 0H8L15 24L21 11H29L35 24L42 0H50L39 36H31L25 23L19 36H11Z" /><path transform="translate(58 0)" fill="#DDE3EC" fill-rule="evenodd" d="M0 4L4 0H30V7H8V14H26V21H8V29H30V36H0Z" /><path transform="translate(96 0)" fill="#DDE3EC" fill-rule="evenodd" d="M0 36V0H8L27 23V0H35V36H27L8 13V36Z" /><path transform="translate(139 0)" fill="#DDE3EC" fill-rule="evenodd" d="M0 36L13 0H23L36 36H27L24 27H12L9 36ZM14.5 20H21.5L18 9Z" /><path transform="translate(183 0)" fill="#DDE3EC" fill-rule="evenodd" d="M0 36V0H8L20 15L32 0H40V36H32V12L20 27L8 12V36Z" /><path transform="translate(231 0)" fill="#DDE3EC" fill-rule="evenodd" d="M0 36V0H28L34 6V20L28 26H8V36ZM8 7V19H25L26 18V8L25 7Z" /></g>
+</svg>

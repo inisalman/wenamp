@@ -1,7 +1,7 @@
 import Foundation
 
-struct EQBand: Identifiable, Hashable {
-    enum FilterType: Hashable {
+struct EQBand: Identifiable, Hashable, Sendable {
+    enum FilterType: Hashable, Sendable {
         case peaking
         case lowShelf
         case highShelf
@@ -12,9 +12,7 @@ struct EQBand: Identifiable, Hashable {
     }
 
     let frequencyHz: Float
-
     let q: Float
-
     let type: FilterType
 
     var displayLabel: String {
@@ -27,12 +25,17 @@ struct EQBand: Identifiable, Hashable {
         return "\(Int(self.frequencyHz))"
     }
 
+    /// Classic Winamp 10-band graphic equalizer frequencies matching docs/design/tokens.json.
     static let defaultBands: [EQBand] = [
-        EQBand(frequencyHz: 60, q: 0.71, type: .lowShelf),
-        EQBand(frequencyHz: 150, q: 0.55, type: .peaking),
-        EQBand(frequencyHz: 400, q: 0.5, type: .peaking),
-        EQBand(frequencyHz: 1000, q: 0.5, type: .peaking),
-        EQBand(frequencyHz: 2400, q: 0.55, type: .peaking),
-        EQBand(frequencyHz: 15000, q: 0.71, type: .highShelf),
+        EQBand(frequencyHz: 60, q: 0.78, type: .lowShelf),
+        EQBand(frequencyHz: 170, q: 1.41, type: .peaking),
+        EQBand(frequencyHz: 310, q: 1.41, type: .peaking),
+        EQBand(frequencyHz: 600, q: 1.41, type: .peaking),
+        EQBand(frequencyHz: 1000, q: 1.41, type: .peaking),
+        EQBand(frequencyHz: 3000, q: 1.41, type: .peaking),
+        EQBand(frequencyHz: 6000, q: 1.41, type: .peaking),
+        EQBand(frequencyHz: 12000, q: 1.41, type: .peaking),
+        EQBand(frequencyHz: 14000, q: 1.41, type: .peaking),
+        EQBand(frequencyHz: 16000, q: 0.78, type: .highShelf),
     ]
 }

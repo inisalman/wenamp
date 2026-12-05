@@ -8,6 +8,8 @@
 	<string>Wenamp</string>
 	<key>CFBundleExecutable</key>
 	<string>Wenamp</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.inisalman.wenamp</string>
 	<key>CFBundleInfoDictionaryVersion</key>

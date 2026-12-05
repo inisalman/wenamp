@@ -1,3 +1,5 @@
+import AppKit
+import AudioDSP
 import CoreAudio
 import CoreGraphics
 import Foundation
@@ -25,34 +27,41 @@ final class EqualizerService {
             guard self.settings != oldValue else { return }
             self.schedulePersist()
             self.syncEngine()
+            self.onSettingsChanged?(self.settings)
         }
     }
 
-    private(set) var lastFailure: EqualizerAudioEngine.StartFailure?
+    @ObservationIgnored var onSettingsChanged: ((EQSettings) -> Void)?
 
+    private(set) var lastFailure: EqualizerAudioEngine.StartFailure?
     private var inferredPermissionDenial: Bool = false
 
     private let engine: any EqualizerAudioEngineProtocol
 
+    var ringBuffer: AudioRingBuffer {
+        self.engine.ringBuffer
+    }
+
+    var isTapRunning: Bool {
+        self.engine.isRunning
+    }
+
+    var hasAudioCapturePermission: Bool {
+        self.hasCapturePermission() && !self.inferredPermissionDenial
+    }
+
     @ObservationIgnored private var retryTask: Task<Void, Never>?
-
     @ObservationIgnored private var verificationTask: Task<Void, Never>?
-
     @ObservationIgnored private var persistTask: Task<Void, Never>?
-
     @ObservationIgnored private var deviceChangeTask: Task<Void, Never>?
-
     @ObservationIgnored private var scanRetryTask: Task<Void, Never>?
 
     private var scanRetryCount: Int = 0
     private let scanRetryInterval: Duration
 
     private let isPlaybackActive: @MainActor () -> Bool
-
     private let playbackProgress: @MainActor () -> TimeInterval
-
     private let isFeatureAvailable: @MainActor () -> Bool
-
     private let hasCapturePermission: @MainActor () -> Bool
     private let requestCapturePermission: @MainActor () -> Bool
 
@@ -66,7 +75,6 @@ final class EqualizerService {
     private static let maxScanRetries = 5
 
     private var shouldRequestCapturePermissionOnNextStart: Bool = false
-
     private let defaults: UserDefaults
 
     init(
@@ -92,7 +100,6 @@ final class EqualizerService {
         self.installDefaultOutputDeviceListener()
     }
 
-    // swiftformat:disable:next modifierOrder
     nonisolated private static let defaultOutputDeviceListener:
         @Sendable (UInt32, UnsafePointer<AudioObjectPropertyAddress>) -> Void = { _, _ in
             Task { @MainActor in
@@ -118,15 +125,19 @@ final class EqualizerService {
     }
 
     private func handleDefaultOutputDeviceChange() {
-        guard self.settings.isEnabled, self.isFeatureAvailable() else { return }
+        guard self.shouldRunProcessTap, self.isFeatureAvailable() else { return }
         self.deviceChangeTask?.cancel()
         self.deviceChangeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(50))
-            guard let self, !Task.isCancelled, self.settings.isEnabled, self.isFeatureAvailable() else { return }
-            self.logger.info("default output device changed — rebinding equalizer engine")
+            guard let self, !Task.isCancelled, self.shouldRunProcessTap, self.isFeatureAvailable() else { return }
+            self.logger.info("default output device changed, rebinding equalizer engine")
             self.engine.stop()
             self.attemptStart(playbackKnownActive: self.isPlaybackActive())
         }
+    }
+
+    private var shouldRunProcessTap: Bool {
+        self.settings.isEnabled || abs(self.settings.stereoBalance) > 0.01 || self.hasCapturePermission()
     }
 
     func apply(preset: EQPreset) {
@@ -135,6 +146,23 @@ final class EqualizerService {
         next.bandGainsDB = preset.bandGainsDB
         next.clampGains()
         self.settings = next
+    }
+
+    func applyEQFPreset(_ eqf: EQFPreset) {
+        var next = self.settings
+        next.preampDB = eqf.preampDB
+        next.bandGainsDB = eqf.bandGainsDB
+        next.preset = .custom
+        next.clampGains()
+        self.settings = next
+    }
+
+    func currentEQFPreset(name: String = "Wenamp Preset") -> EQFPreset {
+        EQFPreset(
+            name: name,
+            preampDB: self.settings.preampDB,
+            bandGainsDB: self.settings.bandGainsDB
+        )
     }
 
     func setGain(forBandAt index: Int, to gainDB: Float) {
@@ -153,6 +181,18 @@ final class EqualizerService {
         self.settings = next
     }
 
+    func setStereoBalance(_ balance: Float) {
+        var next = self.settings
+        next.stereoBalance = min(1, max(-1, balance))
+        self.settings = next
+    }
+
+    func setAutoEnabled(_ enabled: Bool) {
+        var next = self.settings
+        next.autoEnabled = enabled
+        self.settings = next
+    }
+
     func setEnabled(_ enabled: Bool) {
         self.inferredPermissionDenial = false
         self.scanRetryCount = 0
@@ -165,9 +205,37 @@ final class EqualizerService {
         }
     }
 
+    func requestAudioCaptureAccess() {
+        self.inferredPermissionDenial = false
+        self.shouldRequestCapturePermissionOnNextStart = true
+        let granted = self.requestCapturePermission()
+        if !granted, !self.hasCapturePermission() {
+            self.openAudioPrivacySettings()
+        }
+        self.attemptStart(playbackKnownActive: self.isPlaybackActive())
+    }
+
+    func refreshPermissionStatus() {
+        if self.hasCapturePermission() {
+            self.inferredPermissionDenial = false
+            self.lastFailure = nil
+            if self.isPlaybackActive() {
+                self.attemptStart(playbackKnownActive: true)
+            }
+        }
+    }
+
+    func openAudioPrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     func reset() {
         var next = EQSettings.flat
         next.isEnabled = self.settings.isEnabled
+        next.autoEnabled = self.settings.autoEnabled
+        next.stereoBalance = self.settings.stereoBalance
         self.settings = next
     }
 
@@ -176,14 +244,19 @@ final class EqualizerService {
     }
 
     func retryStartIfEnabled() {
-        guard self.settings.isEnabled, self.isFeatureAvailable(), !self.engine.isRunning else { return }
+        guard self.shouldRunProcessTap, self.isFeatureAvailable() else { return }
+        if self.engine.isRunning {
+            self.engine.apply(settings: self.settings)
+            return
+        }
+        guard self.settings.isEnabled || self.hasCapturePermission() else { return }
         self.scanRetryCount = 0
         self.scanRetryTask?.cancel()
         self.retryTask?.cancel()
         self.retryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             guard let self, !Task.isCancelled,
-                  self.settings.isEnabled, self.isFeatureAvailable(), !self.engine.isRunning
+                  self.shouldRunProcessTap, self.isFeatureAvailable(), !self.engine.isRunning
             else { return }
             self.attemptStart(playbackKnownActive: true)
         }
@@ -191,9 +264,14 @@ final class EqualizerService {
 
     var status: Status {
         if self.inferredPermissionDenial {
-            return .permissionNeeded(message: String(
-                localized: "Open System Settings → Privacy & Security → Screen & System Audio Recording and enable Kaset, then retry playback or toggle the equalizer off and on."
-            ))
+            return .permissionNeeded(
+                message: "Allow access in macOS to enable live 10-band EQ and the spectrum analyzer."
+            )
+        }
+        if self.settings.isEnabled, !self.hasCapturePermission() {
+            return .permissionNeeded(
+                message: "Allow access in macOS to enable live 10-band EQ and the spectrum analyzer."
+            )
         }
         guard self.settings.isEnabled else { return .off }
         if self.engine.isRunning {
@@ -246,9 +324,12 @@ final class EqualizerService {
     }
 
     private func syncEngine() {
+        if self.engine.isRunning {
+            self.engine.apply(settings: self.settings)
+        }
         if self.settings.isEnabled, self.isFeatureAvailable() {
-            self.attemptStart(playbackKnownActive: false)
-        } else {
+            self.attemptStart(playbackKnownActive: self.isPlaybackActive())
+        } else if !self.hasCapturePermission() {
             self.retryTask?.cancel()
             self.verificationTask?.cancel()
             self.deviceChangeTask?.cancel()
@@ -269,12 +350,18 @@ final class EqualizerService {
                     return
                 }
             } else {
-                self.logger.warning("capture permission missing — awaiting explicit user retry")
-                self.flagPermissionDenial()
+                if self.settings.isEnabled {
+                    self.flagPermissionDenial()
+                }
                 return
             }
         }
         self.shouldRequestCapturePermissionOnNextStart = false
+
+        if self.engine.isRunning {
+            self.engine.apply(settings: self.settings)
+            return
+        }
 
         switch self.engine.start() {
         case .success:
@@ -291,27 +378,24 @@ final class EqualizerService {
                     self.scheduleScanRetry()
                 }
             } else if failure.isPermissionLikely {
-                self.logger.warning("permission failure — \(String(describing: failure))")
+                self.logger.warning("permission failure: \(String(describing: failure))")
                 self.flagPermissionDenial()
             } else {
-                self.logger.warning("start failed — \(String(describing: failure))")
+                self.logger.warning("start failed: \(String(describing: failure))")
                 self.lastFailure = failure
             }
         }
     }
 
     private func scheduleScanRetry() {
-        guard self.scanRetryCount < Self.maxScanRetries else {
-            self.logger.warning("no WebKit audio process to tap after \(Self.maxScanRetries) rescans")
-            return
-        }
+        guard self.scanRetryCount < Self.maxScanRetries else { return }
         self.scanRetryCount += 1
         self.scanRetryTask?.cancel()
         let interval = self.scanRetryInterval
         self.scanRetryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: interval)
             guard let self, !Task.isCancelled,
-                  self.settings.isEnabled, !self.engine.isRunning,
+                  self.shouldRunProcessTap, !self.engine.isRunning,
                   self.isPlaybackActive()
             else { return }
             self.attemptStart(playbackKnownActive: true)
@@ -332,7 +416,7 @@ final class EqualizerService {
             while true {
                 try? await Task.sleep(for: Self.tapVerificationPollInterval)
                 guard let self, !Task.isCancelled,
-                      self.engine.isRunning, self.settings.isEnabled
+                      self.engine.isRunning, self.shouldRunProcessTap
                 else { return }
                 if self.engine.hasObservedAudio {
                     return
@@ -341,11 +425,7 @@ final class EqualizerService {
 
                 let progressedPlayback = max(0, self.playbackProgress() - initialProgress)
                 guard progressedPlayback >= Self.tapVerificationProgressThreshold else { continue }
-                let progressedPlaybackString = String(format: "%.1f", progressedPlayback)
-
-                self.logger.warning(
-                    "tap stayed silent for \(progressedPlaybackString)s of active playback — inferring permission denial"
-                )
+                self.logger.warning("tap stayed silent during active playback, inferring permission denial")
                 self.flagPermissionDenial()
                 return
             }

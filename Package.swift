@@ -18,6 +18,10 @@ let package = Package(
             targets: ["WinampSkinEngine"]
         ),
         .library(
+            name: "AudioDSP",
+            targets: ["AudioDSP"]
+        ),
+        .library(
             name: "LocalAudioEngine",
             targets: ["LocalAudioEngine"]
         ),
@@ -31,6 +35,7 @@ let package = Package(
             dependencies: [
                 "YouTubeAskCore",
                 "WinampSkinEngine",
+                "AudioDSP",
                 "LocalAudioEngine",
             ],
             exclude: [
@@ -57,6 +62,8 @@ let package = Package(
                 .process("Resources/zh-Hans.lproj"),
                 .process("Resources/zh-Hant.lproj"),
                 .process("Resources/Wenamp.sdef"),
+                .copy("Resources/Brand"),
+                .copy("Resources/AppIcon.icns"),
                 .copy("Extensions"),
             ],
             swiftSettings: [
@@ -82,7 +89,17 @@ let package = Package(
             ]
         ),
         .target(
+            name: "AudioDSP",
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+                .enableExperimentalFeature("StrictConcurrency"),
+            ]
+        ),
+        .target(
             name: "LocalAudioEngine",
+            dependencies: [
+                "AudioDSP",
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
                 .enableExperimentalFeature("StrictConcurrency"),
@@ -101,6 +118,13 @@ let package = Package(
         .testTarget(
             name: "WinampSkinEngineTests",
             dependencies: ["WinampSkinEngine"],
+            swiftSettings: [
+                .swiftLanguageMode(.v6),
+            ]
+        ),
+        .testTarget(
+            name: "AudioDSPTests",
+            dependencies: ["AudioDSP"],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

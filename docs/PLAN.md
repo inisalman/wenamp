@@ -136,56 +136,57 @@ Setiap fase menghasilkan build yang bisa dijalankan dan diverifikasi secara inde
 
 ### Phase 1 — `.wsz` Skin Engine & Winamp Main Window
 **Tujuan:** Menghadirkan tampilan ikonik Winamp 2.x Main Window yang terhubung penuh ke `PlayerService` Kaset.
-- [ ] Porting & adaptasi `SkinManager`, `SkinModel`, `SkinProvider`, parser sprite bitmap (`main.bmp`, `cbuttons.bmp`, `titlebar.bmp`, `posbar.bmp`, `volume.bmp`, `balance.bmp`, `shufrep.bmp`, `monoster.bmp`, `numbers.bmp`, `text.bmp`, `playpaus.bmp`), serta `region.txt` masking.
-- [ ] Bundling default classic Winamp skin (bebas lisensi / retro classic fallback).
-- [ ] Implementasi `WinampMainWindow` (borderless `NSPanel`/`NSWindow`, `275×116`, custom drag area, pixel-perfect 1× & Double Size 2×).
-- [ ] Implementasi kontrol interaktif: Prev/Play/Pause/Stop/Next/Eject, Seek bar, Volume slider, Shuffle (tri-state) & Repeat buttons, Clutterbar (`O-A-I-D-V`), Shade Mode (`275×14`), dan scrolling bitmap marquee (`text.bmp`).
-- [ ] Binding dua arah ke `PlayerService` Kaset + keyboard shortcuts (`Z/X/C/V/B`, `⌘⇧D`, `⌘T`).
+- [x] Porting & adaptasi `SkinManager`, `SkinModel`, `SkinProvider`, parser sprite bitmap (`main.bmp`, `cbuttons.bmp`, `titlebar.bmp`, `posbar.bmp`, `volume.bmp`, `balance.bmp`, `shufrep.bmp`, `monoster.bmp`, `numbers.bmp`, `text.bmp`, `playpaus.bmp`), serta `region.txt` masking.
+- [x] Built-in original default skin **Wenamp Neo-Retro** (berdasarkan spesifikasi Wonder Design di `docs/design/DESIGN_SPEC.md` & `tokens.json`) dengan fallback per-aset penuh untuk skin `.wsz` kustom.
+- [x] Implementasi `MainPlayerWindow` (borderless `NSWindow`, `275×116`, custom drag area, pixel-perfect 1× & Double Size 2×).
+- [x] Implementasi kontrol interaktif: Prev/Play/Pause/Stop/Next/Eject, Seek bar, Volume slider 12-cell, Balance slider, Shuffle (tri-state) & Repeat buttons, Clutterbar (`O-A-I-D-V`), Shade Mode (`275×14`), dan scrolling marquee (`SF Mono` / `text.bmp`).
+- [x] Binding dua arah ke `WenampPlaybackCoordinator` (`PlayerService` Kaset + `LocalAudioPlayer`) + keyboard shortcuts (`Z/X/C/V/B`, `⌘⇧D`, `⌘T`).
 - **Kriteria Selesai (Exit Gate):** User dapat memutar/kontrol lagu YouTube Music dari Winamp Main Window, mengganti skin `.wsz` secara live (termasuk skin dengan bentuk non-kotak `region.txt`), toggle Shade Mode, dan toggle Double Size 2×.
 
 ### Phase 2 — Real-Time Audio DSP: 10-Band EQ + Preamp + Visualizer
 **Tujuan:** Audio benar-benar hidup—visualizer gerak akurat mengikuti musik YouTube Music & 10-band EQ mengubah suara secara real-time.
-- [ ] Upgrade `EqualizerAudioEngine` (Core Audio Process Tap Kaset) dari 6-band menjadi **10-band Winamp frequencies + Preamp + Stereo Balance (Pan)** menggunakan RBJ `BiquadFilter` + soft limiter.
-- [ ] Tambahkan lock-free SPSC ring buffer di `AudioDeviceIOProc` untuk mengalirkan stereo PCM frames ke `SpectrumAnalyzerEngine` (`Accelerate` / `vDSP` FFT) tanpa alokasi memori di real-time audio thread.
-- [ ] Implementasi `VisualizerView` (60fps, Spectrum Analyzer dengan falling peak dots + Oscilloscope + Off, diwarnai dinamis dari `viscolor.txt`).
-- [ ] Implementasi `WinampEqualizerWindow` (`275×116` + Shade `275×14`, sprite `eqmain.bmp`/`eq_ex.bmp`, 10 slider + preamp, live spline graph, built-in presets, custom presets, import/export `.eqf`).
-- [ ] Implementasi `WindowDockingController` (magnetic snapping antar Main & EQ, linked dragging).
+- [x] Upgrade `EqualizerAudioEngine` (Core Audio Process Tap Kaset) dari 6-band menjadi **10-band Winamp frequencies + Preamp + Stereo Balance (Pan)** menggunakan RBJ `BiquadFilter` + soft limiter.
+- [x] Tambahkan lock-free SPSC ring buffer (`AudioRingBuffer`) di `AudioDeviceIOProc` untuk mengalirkan stereo PCM frames ke `SpectrumAnalyzerEngine` (`Accelerate` / `vDSP` FFT) tanpa alokasi memori di real-time audio thread.
+- [x] Implementasi `WenampSpectrumView` (Spectrum Analyzer 19-band & 8-band shade dengan falling peak dots + Oscilloscope + Off, diwarnai dinamis dari token Neo-Retro / `viscolor.txt`).
+- [x] Implementasi `EqualizerWindow` (`275×116` + Shade `275×14`, sprite `eqmain.bmp`/`eq_ex.bmp`, 10 slider + preamp, live spline graph, built-in presets, import/export `.eqf`, dan banner Audio Tap Permission).
+- [x] Implementasi `WindowDockingGeometry` & `WenampWindowCoordinator` (magnetic snapping 0pt antar window, linked cluster dragging, Shade vertical reflow).
 - **Kriteria Selesai (Exit Gate):** Memutar lagu YouTube Music menghasilkan gerakan Spectrum/Oscilloscope yang responsif dengan CPU usage rendah (<5% overhead) dan pergeseran slider 10-band EQ / Balance terdengar nyata tanpa glitch/crackling.
 
 ### Phase 3 — Winamp Playlist Editor & Queue Integration
 **Tujuan:** Manajemen antrian YouTube Music yang otentik ala Winamp Playlist Editor.
-- [ ] Implementasi `WinampPlaylistWindow` (tiled resize `25×29`, sprite `pledit.bmp`, warna & font dari `pledit.txt`, Shade Mode, magnetic docking).
-- [ ] Sinkronisasi penuh dengan native Queue Kaset (play track, drag-and-drop reorder, remove, crop, sort, Smart Shuffle indicator, Radio/Up Next).
-- [ ] Implementasi **Jump to File (`J`)**: filter instan queue aktif + quick action langsung cari & tambah lagu dari YouTube Music.
-- [ ] Implementasi classic bottom menu buttons (`ADD`, `REM`, `SEL`, `MISC`, `LIST OPTS`), termasuk drop URL YouTube/YTMusic langsung ke Playlist Editor.
-- **Kriteria Selesai (Exit Gate):** User bisa drag-drop urutan lagu, klik ganda lagu di playlist, cari cepat via `J`, dan mengimpor/menyimpan playlist YouTube Music langsung dari jendela Playlist Editor.
+- [x] Implementasi `PlaylistEditorWindow` (tiled resize `25×29`, Empty Queue drop state, warna & font Neo-Retro / `pledit.txt`, Shade Mode, magnetic docking).
+- [x] Sinkronisasi penuh dengan `WenampPlaybackCoordinator` (play track, drag-and-drop reorder, remove, crop, sort, Smart Shuffle indicator, Radio).
+- [x] Implementasi **Jump to File (`J`)**: filter instan queue aktif + quick action langsung cari lagu di YouTube Music.
+- [x] Implementasi classic bottom menu buttons (`ADD`, `REM`, `SEL`, `MISC`, `LIST OPTS`), termasuk drop URL YouTube/YTMusic & export `.m3u8` langsung dari Playlist Editor.
+- **Kriteria Selesai (Exit Gate):** User bisa drag-drop urutan lagu, klik ganda lagu di playlist, cari cepat via `J`, dan mengimpor/menyimpan playlist langsung dari jendela Playlist Editor.
 
 ### Phase 4 — Skinned Media Library, Lyrics & Video Window (`gen.bmp`)
 **Tujuan:** Seluruh ekosistem browse, search, library, lirik, dan MV YouTube Music bisa diakses tanpa meninggalkan estetika Winamp 2000-an.
-- [ ] Implementasi `WinampGenericWindow` (chrome window fleksibel menggunakan sprite `gen.bmp`/`genex.bmp` & warna `pledit.txt`, ikut magnetic docking & Double Size 2×).
-- [ ] **Media Library Window (`Alt+L`):**
+- [x] Implementasi borderless Neo-Retro companion chrome (ikut magnetic docking, Shade Mode, & Double Size 2×, mengikuti palet `pledit.txt` saat skin `.wsz` aktif).
+- [x] **Media Library Window (`Alt+L`):**
   - Sidebar navigasi klasik (Home, Explore, Search, Liked Songs, Playlists, Albums, Artists, History, Local Music).
-  - Real-time search + autocomplete + context menu (*Play*, *Play Next*, *Add to Queue*, *Start Radio*, *Like*, *Add to Playlist*).
-  - Playlist CRUD (buat/edit/hapus playlist YouTube Music).
-  - Status login akun Google & tombol Sign In / Switch Account.
-- [ ] **Lyrics Window (`Alt+Y`):** Synced lyrics dengan auto-scroll & highlight baris aktif.
+  - Real-time search + filter tabs (`Songs / Albums / Artists / Playlists / Videos`) + Quick Picks 6-tile shelf + hover Like / Add to Queue.
+  - Status login akun Google & tombol Sign In / Sign Out.
+- [x] **Synced Lyrics Window (`Alt+Y`):** Synced lyrics dengan auto-scroll (`SYNC ON`), highlight baris aktif phosphor, click-to-seek, dan playback seek rail.
+- [x] **Skin Switcher Window (`O`):** Preview shelf built-in + `.wsz` terpasang dan live loader `.wsz`.
 - [ ] **Video / MV Window (`Alt+V`):** Embed layer video dari `SingletonPlayerWebView` untuk MV/YouTube video + PiP toggle.
-- **Kriteria Selesai (Exit Gate):** User bisa 100% mencari lagu baru, mengelola playlist YouTube Music, membaca lirik tersinkron, dan menonton MV dalam tampilan full-skinned Winamp.
+- **Kriteria Selesai (Exit Gate):** User bisa 100% mencari lagu baru, mengelola antrian YouTube Music, membaca lirik tersinkron, dan mengganti `.wsz` skin dalam tampilan Neo-Retro / Winamp.
 
 ### Phase 5 — Dual-Source Local Audio (`AVAudioEngine` + CUE/FLAC) & Unified Queue
 **Tujuan:** Melengkapi fitur lokal milik `wishval/wamp` agar **Wenamp** menjadi pemutar musik all-in-one (streaming + koleksi lokal).
-- [ ] Abstraksi `PlaybackCoordinator` yang mengorkestrasi dua backend: `YouTubePlaybackBackend` (`SingletonPlayerWebView`) dan `LocalAudioPlaybackBackend` (`AVAudioEngine`).
-- [ ] Porting CUE sheet parser (external & FLAC-embedded), tag/metadata reader, dan gapless playback untuk file lokal.
-- [ ] Routing output `LocalAudioPlaybackBackend` ke pipeline `AudioDSP` yang sama (10-band EQ, Balance, Preamp, dan FFT Visualizer).
-- [ ] Dukungan drag-and-drop folder/file audio lokal & `.m3u`/`.pls` ke Playlist Editor, tercampur mulus dengan track YouTube Music.
+- [x] Abstraksi `WenampPlaybackCoordinator` yang mengorkestrasi dua backend: YouTube Music (`PlayerService` / `SingletonPlayerWebView`) dan `LocalAudioPlayer` (`AVAudioEngine`).
+- [x] Porting CUE sheet parser (external & FLAC-embedded `CUESHEET`), metadata reader, dan playback segmen virtual track untuk file lokal.
+- [x] Routing output `LocalAudioPlayer` ke 10-band EQ, Balance, Preamp, dan `AudioRingBuffer` FFT Visualizer yang sama.
+- [x] Dukungan drag-and-drop folder/file audio lokal & `.m3u`/`.pls`/`.cue` ke Playlist Editor, tercampur mulus dengan track YouTube Music.
 - **Kriteria Selesai (Exit Gate):** Playlist berisi kombinasi lagu YouTube Music + album FLAC+CUE lokal dapat berputar berurutan (auto-advance) dengan EQ & Visualizer konsisten.
 
 ### Phase 6 — Polish, macOS System Integration, Mode Switcher & Packaging
 **Tujuan:** Stabilitas harian, integrasi penuh macOS, dan distribusi `.dmg` yang rapi.
-- [ ] Menu Bar controller + Preferences window (Skin manager, Audio tap permission status, Startup/Docking behavior, Global Hotkeys, Mode Switcher: Classic ↔ Modern).
-- [ ] Verifikasi hardware media keys, `MPNowPlayingInfoCenter`, URL scheme (`wenamp://`), AppleScript, dan Shortcuts.
-- [ ] Audit performa: cek memory footprint `WKWebView`, CPU usage visualizer di 60fps (dan pause otomatis saat window tertutup/tersembunyi/screen locked), serta penanganan kehilangan izin audio tap dengan graceful fallback.
-- [ ] Automated test suite (unit test `.wsz`/`region.txt`/`.eqf`/`.cue` parsers, DSP filter stability, docking geometry math) + script packaging `.dmg` (`scripts/create-dmg.sh`).
+- [x] Menu Bar controller (`NSStatusItem`) + Skin Switcher + Audio Tap Permission flow + Classic Global/Window Hotkeys.
+- [ ] Preferences window lengkap & Mode Switcher (Classic ↔ Modern) + verifikasi end-to-end URL scheme (`wenamp://`), AppleScript, dan Shortcuts.
+- [ ] Audit performa live & penanganan edge-case audio device switching di perangkat nyata.
+- [x] Automated test suite (unit test `.wsz`/`region.txt`/`.eqf`/`.cue`/`.m3u`/`.pls` parsers, FFT spectrum analyzer, ring buffer, dan docking geometry math).
+- [ ] Script packaging `.dmg` (`scripts/create-dmg.sh`).
 - **Kriteria Selesai (Exit Gate):** App siap pakai harian, nol crash pada skin rusak atau pergantian audio output device (AirPods ↔ Speaker), dan `.dmg` build berjalan mulus.
 
 ---

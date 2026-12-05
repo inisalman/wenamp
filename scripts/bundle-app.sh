@@ -16,10 +16,15 @@ if [[ "$(printf '%s' "$CONF" | tr '[:upper:]' '[:lower:]')" == "debug" ]]; then
   BUNDLE_ID="${BUNDLE_ID}.debug"
 fi
 
-echo "==> Building $APP_NAME ($CONF) via SwiftPM..."
-swift build -c "$CONF" --product "$APP_NAME"
+EXTRA_FLAGS=()
+if [[ -n "${SWIFT_PM_FLAGS:-}" ]]; then
+  read -r -a EXTRA_FLAGS <<< "$SWIFT_PM_FLAGS"
+fi
 
-BIN_DIR="$(swift build -c "$CONF" --show-bin-path)"
+echo "==> Building $APP_NAME ($CONF) via SwiftPM..."
+swift build ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} -c "$CONF" --product "$APP_NAME"
+
+BIN_DIR="$(swift build ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} -c "$CONF" --show-bin-path)"
 BINARY_PATH="$BIN_DIR/$APP_NAME"
 RESOURCE_BUNDLE="$BIN_DIR/${APP_NAME}_${APP_NAME}.bundle"
 
@@ -46,6 +51,10 @@ fi
 
 if [[ -f "$ROOT/Sources/Wenamp/Resources/Wenamp.sdef" ]]; then
   cp "$ROOT/Sources/Wenamp/Resources/Wenamp.sdef" "$APP_BUNDLE/Contents/Resources/"
+fi
+
+if [[ -f "$ROOT/Sources/Wenamp/Resources/AppIcon.icns" ]]; then
+  cp "$ROOT/Sources/Wenamp/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
 
 echo "==> Ad-hoc signing $APP_BUNDLE..."
