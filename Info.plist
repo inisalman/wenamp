@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Wenamp</string>
+	<key>CFBundleExecutable</key>
+	<string>Wenamp</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.inisalman.wenamp</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Wenamp</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.music</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.4</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.inisalman.wenamp</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>wenamp</string>
+			</array>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+		</dict>
+	</array>
+	<key>NSAppleScriptEnabled</key>
+	<true/>
+	<key>OSAScriptingDefinition</key>
+	<string>Wenamp.sdef</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Wenamp processes its own audio output through the built-in 10-band equalizer and real-time spectrum visualizer. Only Wenamp's own playback is tapped.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Wenamp taps its own audio output (never the screen) so the built-in equalizer and spectrum visualizer can react to your music. No screen content is recorded.</string>
+</dict>
+</plist>

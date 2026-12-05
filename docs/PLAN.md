@@ -128,11 +128,11 @@ Setiap fase menghasilkan build yang bisa dijalankan dan diverifikasi secara inde
 
 ### Phase 0 — Setup Repositori, Referensi & Fondasi Build
 **Tujuan:** Menyiapkan struktur proyek SwiftPM yang bersih, atribusi MIT, dan memastikan base Kaset dapat dikompilasi dan berjalan di macOS lokal.
-- [ ] Inisialisasi struktur proyek `wenamp` berbasis `Package.swift` (modular targets: `YouTubeAskCore`, `KasetCore`, `AudioDSP`, `WinampSkinEngine`, `WinampUI`, `WenampApp`).
-- [ ] Import / adaptasi core services dari `sozercan/kaset` (`Models`, `Services/API`, `Services/Auth`, `Services/Player`, `Services/Audio`, `Services/WebKit`, `Services/Library`).
-- [ ] Tambahkan `ZIPFoundation` sebagai dependency untuk ekstraksi `.wsz`.
-- [ ] Siapkan `LICENSE`, `THIRD_PARTY_NOTICES.md` (atribusi MIT untuk `sozercan/kaset` dan `wishval/wamp`), serta script bundler `scripts/bundle-app.sh` (SwiftPM → `Wenamp.app` bundle + Info.plist + entitlements untuk audio capture).
-- **Kriteria Selesai (Exit Gate):** `swift build` sukses tanpa error; app berjalan, bisa login Google, dan memutar 1 lagu YouTube Music di background.
+- [x] Inisialisasi struktur proyek `wenamp` berbasis `Package.swift` (modular targets: `YouTubeAskCore`, `WinampSkinEngine`, `LocalAudioEngine`, `Wenamp`).
+- [x] Import / adaptasi core services dari `sozercan/kaset` (`Models`, `Services/API`, `Services/Auth`, `Services/Player`, `Services/Audio`, `Services/WebKit`, `Services/Library`, `Services/Lyrics`, `Services/Scrobbling`).
+- [x] Tambahkan `ZIPFoundation` sebagai dependency untuk ekstraksi `.wsz`.
+- [x] Siapkan `LICENSE`, `THIRD_PARTY_NOTICES.md` (atribusi MIT untuk `sozercan/kaset`, `wishval/wamp`, dan `ZIPFoundation`), serta script bundler `scripts/bundle-app.sh` (SwiftPM → `Wenamp.app` bundle + Info.plist + entitlements untuk audio capture).
+- **Kriteria Selesai (Exit Gate):** `swift build` & `swift test` (62/62 tests) sukses tanpa error; `Wenamp.app` ter-package dengan pure AppKit bootstrap window (Google Sign-In, YouTube Music search, playback, dan Core Audio EQ tap).
 
 ### Phase 1 — `.wsz` Skin Engine & Winamp Main Window
 **Tujuan:** Menghadirkan tampilan ikonik Winamp 2.x Main Window yang terhubung penuh ke `PlayerService` Kaset.
