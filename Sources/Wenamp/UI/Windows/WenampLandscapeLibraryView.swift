@@ -9,6 +9,13 @@ enum LandscapePaneMode: Equatable {
     case catalog
     case queue
     case lyrics
+    case video
+}
+
+struct OpenedPlaylistContext: Equatable {
+    let id: String
+    let title: String
+    let canDelete: Bool
 }
 
 /// Shared column geometry translated verbatim from `docs/design/tokens.json` `windows.landscape.layout.catalogColumns`.
@@ -22,7 +29,7 @@ struct LandscapeCatalogColumns {
     let timeRect: NSRect
     let actionsRect: NSRect
 
-    static func compute(width: CGFloat, y: CGFloat = 0, height: CGFloat = 27) -> LandscapeCatalogColumns {
+    static func compute(originX: CGFloat = 0, width: CGFloat, y: CGFloat = 0, height: CGFloat = 27) -> LandscapeCatalogColumns {
         let inset: CGFloat = 6.5
         let gap: CGFloat = 6.0
         let indexW: CGFloat = 17.0
@@ -37,7 +44,7 @@ struct LandscapeCatalogColumns {
         let artistW = (flexPool * (0.8 / totalWeight)).rounded(.down)
         let albumW = max(40.0, flexPool - titleW - artistW)
 
-        var x = inset
+        var x = originX + inset
         let indexRect = NSRect(x: x, y: y, width: indexW, height: height)
         x += indexW + gap
         let titleRect = NSRect(x: x, y: y, width: titleW, height: height)
@@ -78,16 +85,27 @@ final class LandscapeWorkspaceController: NSObject {
     private(set) var activeFilter: MediaLibrarySearchFilter = .songs
     private(set) var loadState: MediaLibraryContentLoadState = .idle
     private var catalogRows: [MediaLibraryCatalogRow] = []
+    private var lastQueueTrackIDs: [UUID] = []
+    private var openedPlaylist: OpenedPlaylistContext?
     private var fetchTask: Task<Void, Never>?
+    private var suggestionTask: Task<Void, Never>?
     private var hasLoadedInitialHome = false
 
     private(set) var autoSyncLyrics = true
     private var lastHighlightedLyricIndex: Int?
+    var isFloatingPiPActive: Bool = false {
+        didSet {
+            self.frameView.videoView.isFloatingPiPActive = self.isFloatingPiPActive
+            self.refreshVideo()
+        }
+    }
 
     var onPaneModeChanged: ((LandscapePaneMode) -> Void)?
     var onOpenFilePicker: (() -> Void)?
     var onPromptYouTubeURL: (() -> Void)?
     var onOpenJumpToFile: (() -> Void)?
+    var onToggleFloatingPiP: (() -> Void)?
+    var onTriggerNativePiP: (() -> Void)?
 
     init(coordinator: WenampPlaybackCoordinator) {
         self.coordinator = coordinator
@@ -105,10 +123,13 @@ final class LandscapeWorkspaceController: NSObject {
     func setPaneMode(_ mode: LandscapePaneMode) {
         guard self.paneMode != mode else { return }
         self.paneMode = mode
+        self.frameView.hideSearchSuggestions()
         self.frameView.setPaneMode(mode)
         if mode == .lyrics {
             self.coordinator.fetchLyricsForCurrentTrackIfNeeded()
             self.refreshLyrics()
+        } else if mode == .video {
+            self.refreshVideo()
         } else if mode == .queue {
             self.refreshQueue()
         } else {
@@ -133,6 +154,28 @@ final class LandscapeWorkspaceController: NSObject {
         }
     }
 
+    func toggleVideoPane() {
+        if self.paneMode == .video {
+            self.setPaneMode(.catalog)
+        } else {
+            self.setPaneMode(.video)
+        }
+    }
+
+    func refreshVideo() {
+        let c = self.coordinator
+        let track = c.currentTrack
+        let v = self.frameView.videoView
+        v.songTitle = track?.title ?? "No Video Playing"
+        v.artistName = track?.artist ?? "Play a YouTube Music track or video to watch here"
+        v.hasStreamVideo = (track?.song != nil)
+        v.isFloatingPiPActive = self.isFloatingPiPActive
+        v.statusText = self.isFloatingPiPActive
+            ? "FLOATING PIP ACTIVE"
+            : (track?.song != nil ? "YOUTUBE MUSIC VIDEO" : "NO STREAM LOADED")
+        v.timingText = "\(WenampTrack.formatTime(c.elapsed)) / \(WenampTrack.formatTime(c.duration))"
+    }
+
     func setDragHighlighted(_ hovering: Bool) {
         self.frameView.emptyQueueView.isDragHighlighted = hovering
     }
@@ -154,44 +197,77 @@ final class LandscapeWorkspaceController: NSObject {
         self.refreshQueue()
         if self.paneMode == .lyrics {
             self.refreshLyrics()
+        } else if self.paneMode == .video {
+            self.refreshVideo()
         }
     }
 
     func refreshChromeState() {
         let auth = self.coordinator.authService.state
         let accountName = self.coordinator.accountService.currentAccount?.name
+        let newSubtitle: String
+        let newConnected: Bool
         switch auth {
         case .loggedIn:
-            self.frameView.accountSubtitle = accountName ?? "Account: Connected"
-            self.frameView.isAccountConnected = true
+            newSubtitle = accountName ?? "Account: Connected"
+            newConnected = true
         case .loggingIn:
-            self.frameView.accountSubtitle = "Signing in..."
-            self.frameView.isAccountConnected = false
+            newSubtitle = "Signing in..."
+            newConnected = false
         case .initializing:
-            self.frameView.accountSubtitle = "Checking session..."
-            self.frameView.isAccountConnected = false
+            newSubtitle = "Checking session..."
+            newConnected = false
         case .loggedOut:
-            self.frameView.accountSubtitle = "Sign in to connect"
-            self.frameView.isAccountConnected = false
+            newSubtitle = "Sign in to connect"
+            newConnected = false
+        }
+        if self.frameView.accountSubtitle != newSubtitle {
+            self.frameView.accountSubtitle = newSubtitle
+        }
+        if self.frameView.isAccountConnected != newConnected {
+            self.frameView.isAccountConnected = newConnected
         }
 
-        self.frameView.queueSwitchButton.countText = "\(self.coordinator.tracks.count)"
+        let countStr = "\(self.coordinator.tracks.count)"
+        if self.frameView.queueSwitchButton.countText != countStr {
+            self.frameView.queueSwitchButton.countText = countStr
+        }
+
         self.frameView.activeVideoId = self.coordinator.currentTrack?.song?.videoId
         self.frameView.activeLocalPath = self.coordinator.currentTrack?.localTrack?.url.path
-        self.frameView.catalogTableView.reloadData()
-        self.frameView.needsDisplay = true
+        self.frameView.syncVisibleCatalogRowStates()
     }
 
     func refreshQueue() {
         let c = self.coordinator
-        self.frameView.queueSwitchButton.countText = "\(c.tracks.count)"
+        let countStr = "\(c.tracks.count)"
+        if self.frameView.queueSwitchButton.countText != countStr {
+            self.frameView.queueSwitchButton.countText = countStr
+        }
+
+        let newIDs = c.tracks.map(\.id)
+        let listChanged = (newIDs != self.lastQueueTrackIDs)
+        self.lastQueueTrackIDs = newIDs
+
         self.frameView.queueTracks = c.tracks
         self.frameView.queueCurrentIndex = c.currentTrackIndex
-        self.frameView.queueSourceSummary = c.queueSourceSummary
+
         let trackDur = WenampTrack.formatTime(c.duration)
         let totalDur = WenampTrack.formatTime(c.totalQueueDuration)
-        self.frameView.queueTimingText = "\(c.tracks.count) \(c.tracks.count == 1 ? "TRACK" : "TRACKS")  |  \(trackDur) / \(totalDur)"
-        self.frameView.reloadQueueTable()
+        let newTiming = "\(c.tracks.count) \(c.tracks.count == 1 ? "TRACK" : "TRACKS")  |  \(trackDur) / \(totalDur)"
+        let newSummary = c.queueSourceSummary
+        let footerChanged = (self.frameView.queueTimingText != newTiming) || (self.frameView.queueSourceSummary != newSummary)
+        self.frameView.queueTimingText = newTiming
+        self.frameView.queueSourceSummary = newSummary
+
+        if listChanged {
+            self.frameView.reloadQueueTable()
+        } else {
+            self.frameView.syncVisibleQueueRowStates()
+            if footerChanged, self.paneMode == .queue {
+                self.frameView.needsDisplay = true
+            }
+        }
     }
 
     func refreshLyrics() {
@@ -248,7 +324,10 @@ final class LandscapeWorkspaceController: NSObject {
 
     func selectSection(_ section: MediaLibraryNavSection, switchToCatalog: Bool = true) {
         self.activeSection = section
+        self.openedPlaylist = nil
+        self.frameView.openedPlaylist = nil
         self.frameView.activeSection = section
+        self.frameView.hideSearchSuggestions()
         if switchToCatalog {
             self.setPaneMode(.catalog)
         }
@@ -313,6 +392,105 @@ final class LandscapeWorkspaceController: NSObject {
         case .videos:
             if self.activeSection != .home && self.activeSection != .explore {
                 self.selectSection(.explore)
+            }
+        case .podcasts:
+            self.loadPodcastsDiscovery()
+        }
+    }
+
+    private func loadPodcastsDiscovery() {
+        self.openedPlaylist = nil
+        self.frameView.openedPlaylist = nil
+        self.setLoading("Loading Podcasts...")
+        self.fetchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let sections = try await self.coordinator.ytMusicClient.getPodcasts()
+                guard !Task.isCancelled else { return }
+                var rows: [MediaLibraryCatalogRow] = []
+                for section in sections {
+                    for item in section.items {
+                        switch item {
+                        case let .show(show):
+                            rows.append(MediaLibraryCatalogRow(
+                                title: show.title,
+                                artist: show.author ?? "Podcast",
+                                album: show.episodeCount.map { "\($0) episodes" } ?? section.title,
+                                sourceBadge: "POD",
+                                duration: 0,
+                                song: nil,
+                                localTrack: nil,
+                                isVideo: false,
+                                playlistId: nil,
+                                albumId: nil,
+                                podcastShowId: show.id
+                            ))
+                        case let .episode(ep):
+                            let song = ep.playbackSong
+                            rows.append(MediaLibraryCatalogRow(
+                                title: ep.title,
+                                artist: ep.showTitle ?? "Podcast",
+                                album: ep.publishedDate ?? section.title,
+                                sourceBadge: "POD",
+                                duration: TimeInterval(ep.durationSeconds ?? 0),
+                                song: song,
+                                localTrack: nil,
+                                isVideo: false,
+                                playlistId: nil,
+                                albumId: nil
+                            ))
+                        }
+                    }
+                }
+                self.catalogRows = rows
+                self.loadState = .loaded
+                self.frameView.updateCatalog(
+                    rows: rows,
+                    state: .loaded,
+                    emptyHint: "No podcasts returned. Try searching for a show above.",
+                    footerSource: "YOUTUBE MUSIC PODCASTS"
+                )
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.setError("Could not load Podcasts: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func openPodcastShow(browseId: String, title: String) {
+        self.openedPlaylist = nil
+        self.frameView.openedPlaylist = nil
+        self.setLoading("Loading \"\(title)\"...")
+        self.fetchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let detail = try await self.coordinator.ytMusicClient.getPodcastShow(browseId: browseId)
+                guard !Task.isCancelled else { return }
+                let rows = detail.episodes.map { ep in
+                    MediaLibraryCatalogRow(
+                        title: ep.title,
+                        artist: ep.showTitle ?? detail.show.author ?? title,
+                        album: ep.publishedDate ?? title,
+                        sourceBadge: "POD",
+                        duration: TimeInterval(ep.durationSeconds ?? 0),
+                        song: ep.playbackSong,
+                        localTrack: nil,
+                        isVideo: false,
+                        playlistId: nil,
+                        albumId: nil
+                    )
+                }
+                self.catalogRows = rows
+                self.loadState = .loaded
+                self.frameView.updateCatalog(
+                    rows: rows,
+                    state: .loaded,
+                    emptyHint: "No episodes available for \"\(title)\".",
+                    footerSource: "YOUTUBE MUSIC PODCASTS"
+                )
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.setError("Could not open podcast \"\(title)\": \(error.localizedDescription)")
             }
         }
     }
@@ -446,7 +624,8 @@ final class LandscapeWorkspaceController: NSObject {
                         localTrack: nil,
                         isVideo: false,
                         playlistId: pl.id,
-                        albumId: nil
+                        albumId: nil,
+                        canDeletePlaylist: pl.canDelete
                     )
                 }
                 self.catalogRows = rows
@@ -556,6 +735,10 @@ final class LandscapeWorkspaceController: NSObject {
     func performSearch(query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        self.suggestionTask?.cancel()
+        self.frameView.hideSearchSuggestions()
+        self.openedPlaylist = nil
+        self.frameView.openedPlaylist = nil
         self.setPaneMode(.catalog)
 
         if self.activeSection == .localMusic {
@@ -592,6 +775,8 @@ final class LandscapeWorkspaceController: NSObject {
                     try await self.coordinator.ytMusicClient.searchPlaylists(query: trimmed)
                 case .videos:
                     try await self.coordinator.ytMusicClient.searchVideos(query: trimmed)
+                case .podcasts:
+                    try await self.coordinator.ytMusicClient.searchPodcasts(query: trimmed)
                 }
                 guard !Task.isCancelled else { return }
 
@@ -663,8 +848,33 @@ final class LandscapeWorkspaceController: NSObject {
                             playlistId: nil,
                             albumId: nil
                         ))
-                    default:
-                        break
+                    case let .podcastShow(show):
+                        rows.append(MediaLibraryCatalogRow(
+                            title: show.title,
+                            artist: show.author ?? "Podcast",
+                            album: show.episodeCount.map { "\($0) episodes" } ?? "Podcast Show",
+                            sourceBadge: "POD",
+                            duration: 0,
+                            song: nil,
+                            localTrack: nil,
+                            isVideo: false,
+                            playlistId: nil,
+                            albumId: nil,
+                            podcastShowId: show.id
+                        ))
+                    case let .podcastEpisode(ep):
+                        rows.append(MediaLibraryCatalogRow(
+                            title: ep.title,
+                            artist: ep.showTitle ?? "Podcast",
+                            album: ep.publishedDate ?? "Episode",
+                            sourceBadge: "POD",
+                            duration: TimeInterval(ep.durationSeconds ?? 0),
+                            song: ep.playbackSong,
+                            localTrack: nil,
+                            isVideo: false,
+                            playlistId: nil,
+                            albumId: nil
+                        ))
                     }
                 }
 
@@ -754,18 +964,26 @@ final class LandscapeWorkspaceController: NSObject {
         )
     }
 
-    private func openPlaylistOrAlbum(id: String, title: String) {
+    private func openPlaylistOrAlbum(id: String, title: String, canDeleteHint: Bool = false) {
         self.setLoading("Loading \"\(title)\"...")
         self.fetchTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let tracks = try await self.coordinator.ytMusicClient.getPlaylistAllTracks(playlistId: id)
+                let response = try await self.coordinator.ytMusicClient.getPlaylist(id: id)
                 guard !Task.isCancelled else { return }
-                let rows = tracks.map { song in
+                let detail = response.detail
+                let opened = OpenedPlaylistContext(
+                    id: detail.id,
+                    title: detail.title.isEmpty ? title : detail.title,
+                    canDelete: detail.canDelete || canDeleteHint
+                )
+                self.openedPlaylist = opened
+                self.frameView.openedPlaylist = opened
+                let rows = detail.tracks.map { song in
                     MediaLibraryCatalogRow(
                         title: song.title,
                         artist: song.artistsDisplay,
-                        album: song.album?.title ?? title,
+                        album: song.album?.title ?? opened.title,
                         sourceBadge: "YTM",
                         duration: song.duration ?? 0,
                         song: song,
@@ -780,7 +998,7 @@ final class LandscapeWorkspaceController: NSObject {
                 self.frameView.updateCatalog(
                     rows: rows,
                     state: .loaded,
-                    emptyHint: "This collection has no playable tracks.",
+                    emptyHint: "This playlist has no playable tracks.",
                     footerSource: "YOUTUBE MUSIC"
                 )
             } catch {
@@ -788,6 +1006,236 @@ final class LandscapeWorkspaceController: NSObject {
                 self.setError("Could not open \"\(title)\": \(error.localizedDescription)")
             }
         }
+    }
+
+    // MARK: - Live Search Suggestions
+
+    private func scheduleSearchSuggestions(for rawText: String) {
+        self.suggestionTask?.cancel()
+        let query = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard query.count >= 2, self.activeSection != .localMusic else {
+            self.frameView.hideSearchSuggestions()
+            return
+        }
+        self.suggestionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard let self, !Task.isCancelled else { return }
+            do {
+                let suggestions = try await self.coordinator.ytMusicClient.getSearchSuggestions(query: query)
+                guard !Task.isCancelled else { return }
+                let queries = suggestions.map(\.query).filter { !$0.isEmpty }
+                if queries.isEmpty {
+                    self.frameView.hideSearchSuggestions()
+                } else {
+                    self.frameView.showSearchSuggestions(Array(queries.prefix(6)))
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.frameView.hideSearchSuggestions()
+            }
+        }
+    }
+
+    // MARK: - YouTube Music Playlist CRUD & Add-to-Playlist
+
+    private func presentCreatePlaylistPrompt(initialVideoIds: [String] = []) {
+        guard self.coordinator.authService.state.isLoggedIn else {
+            self.presentSignInRequiredAlert(actionName: "create a YouTube Music playlist")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "New YouTube Music Playlist"
+        alert.informativeText = "Enter a title, optional description, and privacy visibility."
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+
+        let stack = NSView(frame: NSRect(x: 0, y: 0, width: 290, height: 86))
+        let titleField = NSTextField(frame: NSRect(x: 0, y: 60, width: 290, height: 24))
+        titleField.placeholderString = "Playlist title"
+        let descField = NSTextField(frame: NSRect(x: 0, y: 30, width: 290, height: 24))
+        descField.placeholderString = "Description (optional)"
+        let privacyPopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 160, height: 24), pullsDown: false)
+        privacyPopup.addItems(withTitles: ["Private", "Unlisted", "Public"])
+        stack.addSubview(titleField)
+        stack.addSubview(descField)
+        stack.addSubview(privacyPopup)
+
+        alert.accessoryView = stack
+        alert.window.initialFirstResponder = titleField
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        let desc = descField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let privacy: PlaylistPrivacyStatus = switch privacyPopup.indexOfSelectedItem {
+        case 1: .unlisted
+        case 2: .public
+        default: .private
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.coordinator.ytMusicClient.createPlaylist(
+                    title: title,
+                    description: desc.isEmpty ? nil : desc,
+                    privacyStatus: privacy,
+                    videoIds: initialVideoIds
+                )
+                if self.activeSection == .playlists {
+                    self.loadLibraryPlaylists()
+                }
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    private func presentRenamePlaylistPrompt(playlistId: String, currentTitle: String) {
+        guard self.coordinator.authService.state.isLoggedIn else {
+            self.presentSignInRequiredAlert(actionName: "rename a playlist")
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Rename Playlist"
+        alert.informativeText = "Enter a new title for \"\(currentTitle)\"."
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        input.stringValue = currentTitle
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let newTitle = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !newTitle.isEmpty, newTitle != currentTitle else { return }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.coordinator.ytMusicClient.renamePlaylist(playlistId: playlistId, title: newTitle)
+                if let opened = self.openedPlaylist, opened.id == playlistId {
+                    let updated = OpenedPlaylistContext(id: opened.id, title: newTitle, canDelete: opened.canDelete)
+                    self.openedPlaylist = updated
+                    self.frameView.openedPlaylist = updated
+                    self.frameView.needsDisplay = true
+                } else if self.activeSection == .playlists {
+                    self.loadLibraryPlaylists()
+                }
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    private func confirmDeletePlaylist(playlistId: String, title: String) {
+        guard self.coordinator.authService.state.isLoggedIn else {
+            self.presentSignInRequiredAlert(actionName: "delete a playlist")
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Delete \"\(title)\"?"
+        alert.informativeText = "This permanently deletes the playlist from your YouTube Music account."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.coordinator.ytMusicClient.deletePlaylist(playlistId: playlistId)
+                self.openedPlaylist = nil
+                self.frameView.openedPlaylist = nil
+                self.selectSection(.playlists)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    private func presentAddToPlaylistPicker(for song: Song) {
+        guard self.coordinator.authService.state.isLoggedIn else {
+            self.presentSignInRequiredAlert(actionName: "add songs to a YouTube Music playlist")
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let options: [(id: String, title: String)]
+                if let menu = try? await self.coordinator.ytMusicClient.getAddToPlaylistOptions(videoId: song.videoId),
+                   !menu.options.isEmpty
+                {
+                    options = menu.options.map { ($0.playlistId, $0.title) }
+                } else {
+                    let playlists = try await self.coordinator.ytMusicClient.getLibraryPlaylists()
+                    options = playlists.map { ($0.id, $0.title) }
+                }
+
+                let alert = NSAlert()
+                alert.messageText = "Add \"\(song.title)\" to Playlist"
+                alert.informativeText = options.isEmpty
+                    ? "No existing playlists found. Create a new playlist for this track."
+                    : "Choose a YouTube Music playlist or create a new one."
+                alert.addButton(withTitle: options.isEmpty ? "New Playlist..." : "Add")
+                if !options.isEmpty {
+                    alert.addButton(withTitle: "New Playlist...")
+                }
+                alert.addButton(withTitle: "Cancel")
+
+                let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 24), pullsDown: false)
+                if !options.isEmpty {
+                    popup.addItems(withTitles: options.map(\.title))
+                    alert.accessoryView = popup
+                }
+
+                let response = alert.runModal()
+                if options.isEmpty {
+                    if response == .alertFirstButtonReturn {
+                        self.presentCreatePlaylistPrompt(initialVideoIds: [song.videoId])
+                    }
+                    return
+                }
+                if response == .alertFirstButtonReturn {
+                    let idx = popup.indexOfSelectedItem
+                    guard options.indices.contains(idx) else { return }
+                    let target = options[idx]
+                    try await self.coordinator.ytMusicClient.addSongToPlaylist(videoId: song.videoId, playlistId: target.id)
+                } else if response == .alertSecondButtonReturn {
+                    self.presentCreatePlaylistPrompt(initialVideoIds: [song.videoId])
+                }
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    private func removeSongFromOpenedPlaylist(song: Song) {
+        guard let opened = self.openedPlaylist,
+              let setVideoId = song.playlistSetVideoId
+        else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.coordinator.ytMusicClient.removeSongFromPlaylist(
+                    videoId: song.videoId,
+                    setVideoId: setVideoId,
+                    playlistId: opened.id
+                )
+                self.openPlaylistOrAlbum(id: opened.id, title: opened.title, canDeleteHint: opened.canDelete)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    private func presentSignInRequiredAlert(actionName: String) {
+        let alert = NSAlert()
+        alert.messageText = "Google Account Required"
+        alert.informativeText = "Sign in to your Google Account (bottom-left) to \(actionName)."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 
     private func makeLocalRows(_ tracks: [LocalTrack]) -> [MediaLibraryCatalogRow] {
@@ -838,11 +1286,17 @@ final class LandscapeWorkspaceController: NSObject {
         v.onToggleLyricsNav = { [weak self] in
             self?.toggleLyricsPane()
         }
+        v.onToggleVideoNav = { [weak self] in
+            self?.toggleVideoPane()
+        }
         v.onSelectFilter = { [weak self] filter in
             self?.selectFilter(filter)
         }
         v.onToggleQueue = { [weak self] in
             self?.toggleQueuePane()
+        }
+        v.onSearchTextChanged = { [weak self] text in
+            self?.scheduleSearchSuggestions(for: text)
         }
         v.onSubmitSearch = { [weak self] query in
             self?.activeSection = .search
@@ -869,8 +1323,19 @@ final class LandscapeWorkspaceController: NSObject {
                 }
             } else if let local = row.localTrack {
                 self.coordinator.playLocalTrack(local)
+            } else if let showId = row.podcastShowId {
+                self.openPodcastShow(browseId: showId, title: row.title)
             } else if let plId = row.playlistId {
-                self.openPlaylistOrAlbum(id: plId, title: row.title)
+                self.openPlaylistOrAlbum(id: plId, title: row.title, canDeleteHint: row.canDeletePlaylist)
+            }
+        }
+        v.onPlayNextCatalogRow = { [weak self] rowIndex in
+            guard let self, self.catalogRows.indices.contains(rowIndex) else { return }
+            let row = self.catalogRows[rowIndex]
+            if let song = row.song {
+                self.coordinator.insertPlayNext(song: song, isVideo: row.isVideo)
+            } else if let local = row.localTrack {
+                self.coordinator.insertPlayNext(localTrack: local)
             }
         }
         v.onQueueCatalogRow = { [weak self] rowIndex in
@@ -889,11 +1354,65 @@ final class LandscapeWorkspaceController: NSObject {
             self.coordinator.toggleLike(song: song)
             self.refreshChromeState()
         }
+        v.onDislikeCatalogRow = { [weak self] rowIndex in
+            guard let self, self.catalogRows.indices.contains(rowIndex),
+                  let song = self.catalogRows[rowIndex].song
+            else { return }
+            self.coordinator.toggleDislike(song: song)
+            self.refreshChromeState()
+        }
+        v.onAddToYTMPlaylistCatalogRow = { [weak self] rowIndex in
+            guard let self, self.catalogRows.indices.contains(rowIndex),
+                  let song = self.catalogRows[rowIndex].song
+            else { return }
+            self.presentAddToPlaylistPicker(for: song)
+        }
+        v.onRemoveFromOpenedPlaylistRow = { [weak self] rowIndex in
+            guard let self, self.catalogRows.indices.contains(rowIndex),
+                  let song = self.catalogRows[rowIndex].song
+            else { return }
+            self.removeSongFromOpenedPlaylist(song: song)
+        }
+        v.onCopyLinkCatalogRow = { [weak self] rowIndex in
+            guard let self, self.catalogRows.indices.contains(rowIndex) else { return }
+            let row = self.catalogRows[rowIndex]
+            if let song = row.song {
+                self.coordinator.copyTrackLink(for: song)
+            } else if let local = row.localTrack {
+                self.coordinator.copyLocalPath(for: local)
+            }
+        }
+        v.onRenamePlaylistRow = { [weak self] rowIndex in
+            guard let self, self.catalogRows.indices.contains(rowIndex),
+                  let plId = self.catalogRows[rowIndex].playlistId
+            else { return }
+            self.presentRenamePlaylistPrompt(playlistId: plId, currentTitle: self.catalogRows[rowIndex].title)
+        }
+        v.onDeletePlaylistRow = { [weak self] rowIndex in
+            guard let self, self.catalogRows.indices.contains(rowIndex),
+                  let plId = self.catalogRows[rowIndex].playlistId
+            else { return }
+            self.confirmDeletePlaylist(playlistId: plId, title: self.catalogRows[rowIndex].title)
+        }
         v.onStartRadioCatalogRow = { [weak self] rowIndex in
             guard let self, self.catalogRows.indices.contains(rowIndex),
                   let song = self.catalogRows[rowIndex].song
             else { return }
             self.coordinator.startRadio(for: song)
+        }
+        v.onCreateNewPlaylist = { [weak self] in
+            self?.presentCreatePlaylistPrompt()
+        }
+        v.onBackToPlaylists = { [weak self] in
+            self?.selectSection(.playlists)
+        }
+        v.onRenameOpenedPlaylist = { [weak self] in
+            guard let self, let opened = self.openedPlaylist else { return }
+            self.presentRenamePlaylistPrompt(playlistId: opened.id, currentTitle: opened.title)
+        }
+        v.onDeleteOpenedPlaylist = { [weak self] in
+            guard let self, let opened = self.openedPlaylist else { return }
+            self.confirmDeletePlaylist(playlistId: opened.id, title: opened.title)
         }
         v.onAccountFooterClicked = { [weak self] in
             self?.handleAccountAction()
@@ -909,6 +1428,27 @@ final class LandscapeWorkspaceController: NSObject {
                   let song = self.coordinator.tracks[idx].song
             else { return }
             self.coordinator.toggleLike(song: song)
+        }
+        v.onDislikeQueueIndex = { [weak self] idx in
+            guard let self, self.coordinator.tracks.indices.contains(idx),
+                  let song = self.coordinator.tracks[idx].song
+            else { return }
+            self.coordinator.toggleDislike(song: song)
+        }
+        v.onAddToYTMPlaylistQueueIndex = { [weak self] idx in
+            guard let self, self.coordinator.tracks.indices.contains(idx),
+                  let song = self.coordinator.tracks[idx].song
+            else { return }
+            self.presentAddToPlaylistPicker(for: song)
+        }
+        v.onCopyLinkQueueIndex = { [weak self] idx in
+            guard let self, self.coordinator.tracks.indices.contains(idx) else { return }
+            let track = self.coordinator.tracks[idx]
+            if let song = track.song {
+                self.coordinator.copyTrackLink(for: song)
+            } else if let local = track.localTrack {
+                self.coordinator.copyLocalPath(for: local)
+            }
         }
         v.onStartRadioQueueIndex = { [weak self] idx in
             guard let self, self.coordinator.tracks.indices.contains(idx),
@@ -937,6 +1477,17 @@ final class LandscapeWorkspaceController: NSObject {
         }
         v.lyricsView.onSeekToSeconds = { [weak self] sec in
             self?.coordinator.seek(to: sec)
+        }
+
+        // Video / MV controls
+        v.videoView.onToggleFloatingPiP = { [weak self] in self?.onToggleFloatingPiP?() }
+        v.videoView.onTriggerNativePiP = { [weak self] in self?.onTriggerNativePiP?() }
+        v.videoView.onBackToCatalog = { [weak self] in self?.setPaneMode(.catalog) }
+        v.videoView.onSearchVideos = { [weak self] in
+            guard let self else { return }
+            self.activeFilter = .videos
+            self.frameView.activeFilter = .videos
+            self.focusSearch()
         }
     }
 
@@ -1088,13 +1639,26 @@ final class LandscapeWorkspaceController: NSObject {
 // MARK: - Landscape Library Frame View (Left Rail 112.5 + Right Shared Pane)
 
 @MainActor
-final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate {
     private static let queueDragType = NSPasteboard.PasteboardType("com.inisalman.wenamp.landscape-queue-row")
 
     private(set) var paneMode: LandscapePaneMode = .catalog
 
     var activeSection: MediaLibraryNavSection = .home {
-        didSet { self.updateNavSelection() }
+        didSet {
+            self.updateNavSelection()
+            self.applyPaneModeVisibility()
+            self.layoutFrame()
+            self.needsDisplay = true
+        }
+    }
+
+    var openedPlaylist: OpenedPlaylistContext? {
+        didSet {
+            self.applyPaneModeVisibility()
+            self.layoutFrame()
+            self.needsDisplay = true
+        }
     }
 
     var activeFilter: MediaLibrarySearchFilter = .songs {
@@ -1125,14 +1689,27 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
     // Callbacks
     var onSelectSection: ((MediaLibraryNavSection) -> Void)?
     var onToggleLyricsNav: (() -> Void)?
+    var onToggleVideoNav: (() -> Void)?
     var onSelectFilter: ((MediaLibrarySearchFilter) -> Void)?
     var onToggleQueue: (() -> Void)?
+    var onSearchTextChanged: ((String) -> Void)?
     var onSubmitSearch: ((String) -> Void)?
     var onRetry: (() -> Void)?
     var onActivateCatalogRow: ((Int) -> Void)?
+    var onPlayNextCatalogRow: ((Int) -> Void)?
     var onQueueCatalogRow: ((Int) -> Void)?
     var onLikeCatalogRow: ((Int) -> Void)?
+    var onDislikeCatalogRow: ((Int) -> Void)?
+    var onAddToYTMPlaylistCatalogRow: ((Int) -> Void)?
+    var onRemoveFromOpenedPlaylistRow: ((Int) -> Void)?
+    var onCopyLinkCatalogRow: ((Int) -> Void)?
+    var onRenamePlaylistRow: ((Int) -> Void)?
+    var onDeletePlaylistRow: ((Int) -> Void)?
     var onStartRadioCatalogRow: ((Int) -> Void)?
+    var onCreateNewPlaylist: (() -> Void)?
+    var onBackToPlaylists: (() -> Void)?
+    var onRenameOpenedPlaylist: (() -> Void)?
+    var onDeleteOpenedPlaylist: (() -> Void)?
     var onAccountFooterClicked: (() -> Void)?
 
     var onPlayQueueIndex: ((Int) -> Void)?
@@ -1140,11 +1717,15 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
     var onRemoveQueueRows: ((IndexSet) -> Void)?
     var onCropQueueRows: ((IndexSet) -> Void)?
     var onLikeQueueIndex: ((Int) -> Void)?
+    var onDislikeQueueIndex: ((Int) -> Void)?
+    var onAddToYTMPlaylistQueueIndex: ((Int) -> Void)?
+    var onCopyLinkQueueIndex: ((Int) -> Void)?
     var onStartRadioQueueIndex: ((Int) -> Void)?
 
     // Left Navigation Rail Controls
     private var navButtons: [MediaLibraryNavSection: LandscapeRailButton] = [:]
     private let lyricsNavButton = LandscapeRailButton(frame: .zero, title: "Synced Lyrics")
+    private let videoNavButton = LandscapeRailButton(frame: .zero, title: "Video / MV")
     let accountFooterButton = LandscapeAccountFooterView(frame: .zero)
 
     // Right Shared Pane Top Controls
@@ -1152,9 +1733,16 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
     private var filterButtons: [MediaLibrarySearchFilter: WenampHardwareButton] = [:]
     let queueSwitchButton = LandscapeQueueSwitchButton(frame: .zero)
 
+    // Playlist CRUD Toolbar (visible only in Playlists section or opened playlist)
+    private let playlistNewBtn = WenampHardwareButton(frame: .zero, style: .text("+ NEW PLAYLIST", fontSize: 5.3), accessibilityLabel: "Create New YouTube Music Playlist")
+    private let playlistBackBtn = WenampHardwareButton(frame: .zero, style: .text("< PLAYLISTS", fontSize: 5.3), accessibilityLabel: "Back to Playlists")
+    private let playlistRenameBtn = WenampHardwareButton(frame: .zero, style: .text("RENAME", fontSize: 5.3), accessibilityLabel: "Rename Playlist")
+    private let playlistDeleteBtn = WenampHardwareButton(frame: .zero, style: .text("DELETE", fontSize: 5.3), accessibilityLabel: "Delete Playlist")
+
     // Unified List Well Contents (swapped in place)
     let catalogScrollView = NSScrollView()
-    let catalogTableView = NSTableView()
+    let catalogTableView = LandscapeHoverTableView()
+    private let catalogContextMenu = NSMenu(title: "Catalog")
     let retryButton = WenampHardwareButton(frame: .zero, style: .text("Retry", fontSize: 6.0), accessibilityLabel: "Retry loading")
 
     // Queue Sub-Controls (visible only in .queue mode)
@@ -1165,16 +1753,26 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
     let queueListOptsBtn = WenampHardwareButton(frame: .zero, style: .text("LIST OPTS", fontSize: 5.5), accessibilityLabel: "Playlist Options")
     let queueScrollView = NSScrollView()
     let queueTableView = LandscapeQueueTableView()
+    private let queueContextMenu = NSMenu(title: "Queue")
     let emptyQueueView = EmptyQueueHardwareView(frame: .zero)
 
-    // Lyrics Sub-View (visible only in .lyrics mode)
+    // Lyrics & Video Sub-Views (swapped in place inside the same well)
     let lyricsView = LandscapeLyricsPaneView(frame: .zero)
+    let videoView = LandscapeVideoPaneView(frame: .zero)
+
+    // Live Search Suggestions floating dropdown (top-most subview)
+    private let suggestionsView = LandscapeSearchSuggestionsView(frame: .zero)
 
     private var wellRect: NSRect = .zero
     private var searchRect: NSRect = .zero
+    private var playlistToolbarRect: NSRect = .zero
     private var headerRect: NSRect = .zero
     private var footerRect: NSRect = .zero
     private var queueToolbarRect: NSRect = .zero
+
+    private var showsPlaylistToolbar: Bool {
+        self.paneMode == .catalog && (self.activeSection == .playlists || self.openedPlaylist != nil)
+    }
 
     override var isFlipped: Bool { true }
 
@@ -1182,9 +1780,11 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         super.init(frame: frame)
         self.buildLeftRail()
         self.buildSharedPaneTopBar()
+        self.buildPlaylistToolbar()
         self.buildCatalogTable()
         self.buildQueueViews()
-        self.buildLyricsView()
+        self.buildLyricsAndVideoViews()
+        self.buildSuggestionsDropdown()
         self.updateNavSelection()
         self.updateFilterSelection()
         self.applyPaneModeVisibility()
@@ -1216,12 +1816,46 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         self.emptyHint = emptyHint
         self.catalogFooterSource = footerSource
         self.catalogTableView.reloadData()
+        self.catalogTableView.refreshHoverFromCurrentMouse()
         self.applyPaneModeVisibility()
         self.needsDisplay = true
     }
 
+    func applyThemeAppearance() {
+        self.applySearchFieldThemeColors()
+        self.catalogTableView.reloadData()
+        self.catalogTableView.refreshHoverFromCurrentMouse()
+        self.queueTableView.reloadData()
+        self.queueTableView.refreshHoverFromCurrentMouse()
+        self.lyricsView.needsDisplay = true
+        self.videoView.needsDisplay = true
+        self.suggestionsView.needsDisplay = true
+        self.needsDisplay = true
+    }
+
+    func showSearchSuggestions(_ items: [String]) {
+        self.suggestionsView.suggestions = items
+        self.suggestionsView.isHidden = items.isEmpty
+        self.layoutSuggestionsDropdown()
+    }
+
+    func hideSearchSuggestions() {
+        self.suggestionsView.suggestions = []
+        self.suggestionsView.isHidden = true
+    }
+
+    private func applySearchFieldThemeColors() {
+        self.searchField.textColor = WenampTokens.textPrimary
+        self.searchField.placeholderAttributedString = WenampTokens.attributed(
+            "Search YouTube Music or local library...",
+            font: WenampTokens.uiFont(size: 7.2, weight: .regular),
+            color: WenampTokens.textSecondary
+        )
+    }
+
     func reloadQueueTable() {
         self.queueTableView.reloadData()
+        self.queueTableView.refreshHoverFromCurrentMouse()
         self.applyPaneModeVisibility()
         self.needsDisplay = true
     }
@@ -1239,20 +1873,33 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         self.lyricsNavButton.onClick = { [weak self] in self?.onToggleLyricsNav?() }
         self.addSubview(self.lyricsNavButton)
 
+        self.videoNavButton.onClick = { [weak self] in self?.onToggleVideoNav?() }
+        self.addSubview(self.videoNavButton)
+
         self.accountFooterButton.onClick = { [weak self] in self?.onAccountFooterClicked?() }
         self.addSubview(self.accountFooterButton)
     }
 
+    private func buildPlaylistToolbar() {
+        self.playlistNewBtn.actionHandler = { [weak self] in self?.onCreateNewPlaylist?() }
+        self.playlistBackBtn.actionHandler = { [weak self] in self?.onBackToPlaylists?() }
+        self.playlistRenameBtn.actionHandler = { [weak self] in self?.onRenameOpenedPlaylist?() }
+        self.playlistDeleteBtn.actionHandler = { [weak self] in self?.onDeleteOpenedPlaylist?() }
+        for btn in [self.playlistNewBtn, self.playlistBackBtn, self.playlistRenameBtn, self.playlistDeleteBtn] {
+            btn.isHidden = true
+            self.addSubview(btn)
+        }
+    }
+
     private func buildSharedPaneTopBar() {
-        self.searchField.placeholderString = "Search YouTube Music or local library..."
         self.searchField.isBordered = false
         self.searchField.drawsBackground = false
         self.searchField.focusRingType = .none
-        self.searchField.textColor = WenampTokens.textPrimary
         self.searchField.font = WenampTokens.uiFont(size: 7.2, weight: .regular)
         self.searchField.delegate = self
         self.searchField.target = self
         self.searchField.action = #selector(self.handleSearchSubmit)
+        self.applySearchFieldThemeColors()
         self.addSubview(self.searchField)
 
         for filter in MediaLibrarySearchFilter.allCases {
@@ -1283,13 +1930,12 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         self.catalogTableView.delegate = self
         self.catalogTableView.target = self
         self.catalogTableView.doubleAction = #selector(self.handleCatalogDoubleClick)
+        self.catalogTableView.onHoveredRowChanged = { [weak self] oldRow, newRow in
+            self?.updateCatalogHover(oldRow: oldRow, newRow: newRow)
+        }
 
-        let menu = NSMenu(title: "Track")
-        menu.addItem(self.menuItem("Play Now", #selector(self.ctxPlayCatalog)))
-        menu.addItem(self.menuItem("Add to Queue", #selector(self.ctxQueueCatalog)))
-        menu.addItem(self.menuItem("Start Song Radio", #selector(self.ctxRadioCatalog)))
-        menu.addItem(self.menuItem("Like / Unlike", #selector(self.ctxLikeCatalog)))
-        self.catalogTableView.menu = menu
+        self.catalogContextMenu.delegate = self
+        self.catalogTableView.menu = self.catalogContextMenu
 
         self.catalogScrollView.documentView = self.catalogTableView
         self.catalogScrollView.drawsBackground = false
@@ -1324,6 +1970,9 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         self.queueTableView.doubleAction = #selector(self.handleQueueDoubleClick)
         self.queueTableView.registerForDraggedTypes([Self.queueDragType])
         self.queueTableView.setDraggingSourceOperationMask(.move, forLocal: true)
+        self.queueTableView.onHoveredRowChanged = { [weak self] oldRow, newRow in
+            self?.updateQueueHover(oldRow: oldRow, newRow: newRow)
+        }
 
         self.queueTableView.onDeletePressed = { [weak self] in
             guard let self else { return }
@@ -1336,14 +1985,8 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
             if row >= 0 { self.onPlayQueueIndex?(row) }
         }
 
-        let menu = NSMenu(title: "Queue Track")
-        menu.addItem(self.menuItem("Play Track", #selector(self.ctxPlayQueue)))
-        menu.addItem(self.menuItem("Start Song Radio", #selector(self.ctxRadioQueue)))
-        menu.addItem(self.menuItem("Like / Unlike", #selector(self.ctxLikeQueue)))
-        menu.addItem(.separator())
-        menu.addItem(self.menuItem("Remove Selected", #selector(self.ctxRemoveQueue)))
-        menu.addItem(self.menuItem("Crop Selected", #selector(self.ctxCropQueue)))
-        self.queueTableView.menu = menu
+        self.queueContextMenu.delegate = self
+        self.queueTableView.menu = self.queueContextMenu
 
         self.queueScrollView.documentView = self.queueTableView
         self.queueScrollView.drawsBackground = false
@@ -1357,9 +2000,23 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         self.addSubview(self.emptyQueueView)
     }
 
-    private func buildLyricsView() {
+    private func buildLyricsAndVideoViews() {
         self.lyricsView.isHidden = true
         self.addSubview(self.lyricsView)
+
+        self.videoView.isHidden = true
+        self.addSubview(self.videoView)
+    }
+
+    private func buildSuggestionsDropdown() {
+        self.suggestionsView.isHidden = true
+        self.suggestionsView.onSelectSuggestion = { [weak self] text in
+            guard let self else { return }
+            self.searchField.stringValue = text
+            self.hideSearchSuggestions()
+            self.onSubmitSearch?(text)
+        }
+        self.addSubview(self.suggestionsView)
     }
 
     private func menuItem(_ title: String, _ sel: Selector) -> NSMenuItem {
@@ -1375,6 +2032,7 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
             btn.isSelectedItem = (self.paneMode == .catalog && sec == self.activeSection)
         }
         self.lyricsNavButton.isSelectedItem = (self.paneMode == .lyrics)
+        self.videoNavButton.isSelectedItem = (self.paneMode == .video)
     }
 
     private func updateFilterSelection() {
@@ -1388,6 +2046,16 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         let isCatalog = (self.paneMode == .catalog)
         let isQueue = (self.paneMode == .queue)
         let isLyrics = (self.paneMode == .lyrics)
+        let isVideo = (self.paneMode == .video)
+
+        // Playlist CRUD toolbar visibility
+        let showPlBar = self.showsPlaylistToolbar
+        let hasOpened = (self.openedPlaylist != nil)
+        let canEditOpened = self.openedPlaylist?.canDelete ?? false
+        self.playlistNewBtn.isHidden = !(showPlBar && !hasOpened)
+        self.playlistBackBtn.isHidden = !(showPlBar && hasOpened)
+        self.playlistRenameBtn.isHidden = !(showPlBar && hasOpened && canEditOpened)
+        self.playlistDeleteBtn.isHidden = !(showPlBar && hasOpened && canEditOpened)
 
         // Catalog visibility
         let hasCatalogRows = !self.catalogRows.isEmpty
@@ -1406,8 +2074,9 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         self.queueScrollView.isHidden = !(isQueue && !isQueueEmpty)
         self.emptyQueueView.isHidden = !(isQueue && isQueueEmpty)
 
-        // Lyrics visibility
+        // Lyrics & Video visibility
         self.lyricsView.isHidden = !isLyrics
+        self.videoView.isHidden = !isVideo
     }
 
     // MARK: - Responsive Layout
@@ -1435,9 +2104,11 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
             navY += 16.5
         }
 
-        // Synced Lyrics entry pinned neatly below YOUR LIBRARY
+        // Synced Lyrics & Video/MV entries pinned neatly below YOUR LIBRARY
         navY += 10.0
         self.lyricsNavButton.frame = NSRect(x: 0.5, y: navY, width: railW - 1.0, height: 15.5)
+        navY += 16.5
+        self.videoNavButton.frame = NSRect(x: 0.5, y: navY, width: railW - 1.0, height: 15.5)
 
         // Bottom-anchored Google Account card
         self.accountFooterButton.frame = NSRect(x: 0.5, y: h - 32.0, width: railW - 1.0, height: 31.5)
@@ -1449,13 +2120,14 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         // Search bar (120.5, 6.5, 591, 19.5)
         self.searchRect = NSRect(x: paneX, y: 6.5, width: paneW, height: 19.5)
         self.searchField.frame = NSRect(x: paneX + 18.0, y: 10.2, width: max(60, paneW - 44.0), height: 12.5)
+        self.layoutSuggestionsDropdown()
 
         // Filter tabs + Queue [N] switch row (120.5, 29.5, 591, 14.5)
         let filterY: CGFloat = 29.5
         let filterH: CGFloat = 14.5
         var fx = paneX
         let filterWidths: [MediaLibrarySearchFilter: CGFloat] = [
-            .songs: 34.0, .albums: 36.0, .artists: 34.0, .playlists: 39.0, .videos: 34.0,
+            .songs: 34.0, .albums: 36.0, .artists: 34.0, .playlists: 39.0, .videos: 34.0, .podcasts: 43.0,
         ]
         for filter in MediaLibrarySearchFilter.allCases {
             let fw = filterWidths[filter] ?? 36.0
@@ -1472,8 +2144,19 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         let innerW = max(100.0, self.wellRect.width - 1.0)
         self.footerRect = NSRect(x: innerX, y: self.wellRect.maxY - 13.5, width: innerW, height: 13.0)
 
+        // Optional Playlist CRUD toolbar right above column header
+        let plBarH: CGFloat = self.showsPlaylistToolbar ? 18.0 : 0.0
+        self.playlistToolbarRect = NSRect(x: innerX, y: self.wellRect.minY + 0.5, width: innerW, height: plBarH)
+        if self.showsPlaylistToolbar {
+            let by = self.playlistToolbarRect.minY + 3.0
+            self.playlistNewBtn.frame = NSRect(x: innerX + 6.5, y: by, width: 66.0, height: 12.0)
+            self.playlistBackBtn.frame = NSRect(x: innerX + 6.5, y: by, width: 52.0, height: 12.0)
+            self.playlistDeleteBtn.frame = NSRect(x: innerX + innerW - 44.0, y: by, width: 38.0, height: 12.0)
+            self.playlistRenameBtn.frame = NSRect(x: self.playlistDeleteBtn.frame.minX - 42.0, y: by, width: 38.0, height: 12.0)
+        }
+
         // Catalog table layout
-        self.headerRect = NSRect(x: innerX, y: self.wellRect.minY + 0.5, width: innerW, height: 15.0)
+        self.headerRect = NSRect(x: innerX, y: self.wellRect.minY + 0.5 + plBarH, width: innerW, height: 15.0)
         let catalogListY = self.headerRect.maxY
         let catalogListH = max(40.0, self.footerRect.minY - catalogListY)
         self.catalogScrollView.frame = NSRect(x: innerX, y: catalogListY, width: innerW, height: catalogListH)
@@ -1501,14 +2184,128 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         }
         self.emptyQueueView.frame = NSRect(x: innerX + 4.0, y: self.queueToolbarRect.maxY + 4.0, width: innerW - 8.0, height: max(80.0, self.footerRect.minY - self.queueToolbarRect.maxY - 8.0))
 
-        // Lyrics view inside the exact same well
-        self.lyricsView.frame = NSRect(x: innerX, y: self.wellRect.minY + 0.5, width: innerW, height: max(80.0, self.wellRect.height - 1.0))
+        // Lyrics & Video views inside the exact same well
+        let subPaneRect = NSRect(x: innerX, y: self.wellRect.minY + 0.5, width: innerW, height: max(80.0, self.wellRect.height - 1.0))
+        self.lyricsView.frame = subPaneRect
+        self.videoView.frame = subPaneRect
     }
 
-    // MARK: - Actions & Delegates
+    private func layoutSuggestionsDropdown() {
+        let count = self.suggestionsView.suggestions.count
+        guard count > 0 else { return }
+        let rowH: CGFloat = 17.0
+        let dropH = CGFloat(count) * rowH + 4.0
+        self.suggestionsView.frame = NSRect(x: self.searchRect.minX, y: self.searchRect.maxY + 1.0, width: self.searchRect.width, height: dropH)
+    }
+
+    // MARK: - Actions, Search Suggestions & Context Menus
 
     @objc private func handleSearchSubmit() {
+        self.hideSearchSuggestions()
         self.onSubmitSearch?(self.searchField.stringValue)
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard (obj.object as? NSTextField) === self.searchField else { return }
+        self.onSearchTextChanged?(self.searchField.stringValue)
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard (obj.object as? NSTextField) === self.searchField else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(140))
+            self?.hideSearchSuggestions()
+        }
+    }
+
+    func control(_ control: NSControl, textView _: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === self.searchField, !self.suggestionsView.isHidden else { return false }
+        if commandSelector == #selector(NSResponder.moveDown(_:)) {
+            self.suggestionsView.moveSelection(delta: 1)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.moveUp(_:)) {
+            self.suggestionsView.moveSelection(delta: -1)
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            self.hideSearchSuggestions()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)),
+           let selected = self.suggestionsView.selectedSuggestion
+        {
+            self.searchField.stringValue = selected
+            self.hideSearchSuggestions()
+            self.onSubmitSearch?(selected)
+            return true
+        }
+        return false
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        if menu === self.catalogContextMenu {
+            let r = self.catalogTableView.clickedRow
+            guard self.catalogRows.indices.contains(r) else { return }
+            let row = self.catalogRows[r]
+
+            if let song = row.song {
+                menu.addItem(self.menuItem("Play Now", #selector(self.ctxPlayCatalog)))
+                menu.addItem(self.menuItem("Play Next", #selector(self.ctxPlayNextCatalog)))
+                menu.addItem(self.menuItem("Add to Queue", #selector(self.ctxQueueCatalog)))
+                menu.addItem(self.menuItem("Start Song Radio", #selector(self.ctxRadioCatalog)))
+                menu.addItem(.separator())
+                let liked = SongLikeStatusManager.shared.status(for: song.videoId) == .like
+                let disliked = SongLikeStatusManager.shared.status(for: song.videoId) == .dislike
+                menu.addItem(self.menuItem(liked ? "Remove Like" : "Like", #selector(self.ctxLikeCatalog)))
+                menu.addItem(self.menuItem(disliked ? "Remove Dislike" : "Dislike", #selector(self.ctxDislikeCatalog)))
+                menu.addItem(self.menuItem("Add to YTMusic Playlist...", #selector(self.ctxAddToYTMPlaylistCatalog)))
+                if self.openedPlaylist != nil, song.playlistSetVideoId != nil {
+                    menu.addItem(self.menuItem("Remove from This Playlist", #selector(self.ctxRemoveFromOpenedPlaylist)))
+                }
+                menu.addItem(.separator())
+                menu.addItem(self.menuItem("Copy YouTube Music Link", #selector(self.ctxCopyLinkCatalog)))
+            } else if row.localTrack != nil {
+                menu.addItem(self.menuItem("Play Now", #selector(self.ctxPlayCatalog)))
+                menu.addItem(self.menuItem("Play Next", #selector(self.ctxPlayNextCatalog)))
+                menu.addItem(self.menuItem("Add to Queue", #selector(self.ctxQueueCatalog)))
+                menu.addItem(.separator())
+                menu.addItem(self.menuItem("Copy File Path", #selector(self.ctxCopyLinkCatalog)))
+            } else if row.podcastShowId != nil {
+                menu.addItem(self.menuItem("Open Podcast Show", #selector(self.ctxPlayCatalog)))
+            } else if row.playlistId != nil {
+                menu.addItem(self.menuItem("Open Playlist", #selector(self.ctxPlayCatalog)))
+                if row.canDeletePlaylist {
+                    menu.addItem(.separator())
+                    menu.addItem(self.menuItem("Rename Playlist...", #selector(self.ctxRenamePlaylistCatalog)))
+                    menu.addItem(self.menuItem("Delete Playlist...", #selector(self.ctxDeletePlaylistCatalog)))
+                }
+            }
+            return
+        }
+
+        if menu === self.queueContextMenu {
+            let r = self.queueTableView.clickedRow
+            guard self.queueTracks.indices.contains(r) else { return }
+            let track = self.queueTracks[r]
+            menu.addItem(self.menuItem("Play Track", #selector(self.ctxPlayQueue)))
+            if let song = track.song {
+                menu.addItem(self.menuItem("Start Song Radio", #selector(self.ctxRadioQueue)))
+                menu.addItem(.separator())
+                let liked = SongLikeStatusManager.shared.status(for: song.videoId) == .like
+                let disliked = SongLikeStatusManager.shared.status(for: song.videoId) == .dislike
+                menu.addItem(self.menuItem(liked ? "Remove Like" : "Like", #selector(self.ctxLikeQueue)))
+                menu.addItem(self.menuItem(disliked ? "Remove Dislike" : "Dislike", #selector(self.ctxDislikeQueue)))
+                menu.addItem(self.menuItem("Add to YTMusic Playlist...", #selector(self.ctxAddToYTMPlaylistQueue)))
+                menu.addItem(self.menuItem("Copy YouTube Music Link", #selector(self.ctxCopyLinkQueue)))
+            } else if track.localTrack != nil {
+                menu.addItem(self.menuItem("Copy File Path", #selector(self.ctxCopyLinkQueue)))
+            }
+            menu.addItem(.separator())
+            menu.addItem(self.menuItem("Remove Selected", #selector(self.ctxRemoveQueue)))
+            menu.addItem(self.menuItem("Crop Selected", #selector(self.ctxCropQueue)))
+        }
     }
 
     @objc private func handleCatalogDoubleClick() {
@@ -1528,6 +2325,11 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         if self.catalogRows.indices.contains(r) { self.onActivateCatalogRow?(r) }
     }
 
+    @objc private func ctxPlayNextCatalog() {
+        let r = self.catalogTableView.clickedRow
+        if self.catalogRows.indices.contains(r) { self.onPlayNextCatalogRow?(r) }
+    }
+
     @objc private func ctxQueueCatalog() {
         let r = self.catalogTableView.clickedRow
         if self.catalogRows.indices.contains(r) { self.onQueueCatalogRow?(r) }
@@ -1543,6 +2345,36 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         if self.catalogRows.indices.contains(r) { self.onLikeCatalogRow?(r) }
     }
 
+    @objc private func ctxDislikeCatalog() {
+        let r = self.catalogTableView.clickedRow
+        if self.catalogRows.indices.contains(r) { self.onDislikeCatalogRow?(r) }
+    }
+
+    @objc private func ctxAddToYTMPlaylistCatalog() {
+        let r = self.catalogTableView.clickedRow
+        if self.catalogRows.indices.contains(r) { self.onAddToYTMPlaylistCatalogRow?(r) }
+    }
+
+    @objc private func ctxRemoveFromOpenedPlaylist() {
+        let r = self.catalogTableView.clickedRow
+        if self.catalogRows.indices.contains(r) { self.onRemoveFromOpenedPlaylistRow?(r) }
+    }
+
+    @objc private func ctxCopyLinkCatalog() {
+        let r = self.catalogTableView.clickedRow
+        if self.catalogRows.indices.contains(r) { self.onCopyLinkCatalogRow?(r) }
+    }
+
+    @objc private func ctxRenamePlaylistCatalog() {
+        let r = self.catalogTableView.clickedRow
+        if self.catalogRows.indices.contains(r) { self.onRenamePlaylistRow?(r) }
+    }
+
+    @objc private func ctxDeletePlaylistCatalog() {
+        let r = self.catalogTableView.clickedRow
+        if self.catalogRows.indices.contains(r) { self.onDeletePlaylistRow?(r) }
+    }
+
     @objc private func ctxPlayQueue() {
         let r = self.queueTableView.clickedRow
         if self.queueTracks.indices.contains(r) { self.onPlayQueueIndex?(r) }
@@ -1556,6 +2388,21 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
     @objc private func ctxLikeQueue() {
         let r = self.queueTableView.clickedRow
         if self.queueTracks.indices.contains(r) { self.onLikeQueueIndex?(r) }
+    }
+
+    @objc private func ctxDislikeQueue() {
+        let r = self.queueTableView.clickedRow
+        if self.queueTracks.indices.contains(r) { self.onDislikeQueueIndex?(r) }
+    }
+
+    @objc private func ctxAddToYTMPlaylistQueue() {
+        let r = self.queueTableView.clickedRow
+        if self.queueTracks.indices.contains(r) { self.onAddToYTMPlaylistQueueIndex?(r) }
+    }
+
+    @objc private func ctxCopyLinkQueue() {
+        let r = self.queueTableView.clickedRow
+        if self.queueTracks.indices.contains(r) { self.onCopyLinkQueueIndex?(r) }
     }
 
     @objc private func ctxRemoveQueue() {
@@ -1594,6 +2441,7 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
             cell.indexNumber = row + 1
             cell.rowData = item
             cell.isRowSelected = tableView.selectedRowIndexes.contains(row)
+            cell.isHovered = (row == self.catalogTableView.hoveredRow)
             cell.isPlayingTrack = self.isCatalogRowPlaying(item)
             cell.isLiked = item.song.map { SongLikeStatusManager.shared.status(for: $0.videoId) == .like } ?? false
             cell.onLike = { [weak self] in self?.onLikeCatalogRow?(row) }
@@ -1608,6 +2456,7 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         cell.indexNumber = row + 1
         cell.track = track
         cell.isRowSelected = tableView.selectedRowIndexes.contains(row)
+        cell.isHovered = (row == self.queueTableView.hoveredRow)
         cell.isPlayingTrack = (row == self.queueCurrentIndex)
         cell.isLiked = track.song.map { SongLikeStatusManager.shared.status(for: $0.videoId) == .like } ?? false
         cell.onLike = { [weak self] in self?.onLikeQueueIndex?(row) }
@@ -1617,7 +2466,67 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         if let tv = notification.object as? NSTableView {
-            tv.reloadData()
+            if tv === self.catalogTableView {
+                self.syncVisibleCatalogRowStates()
+            } else if tv === self.queueTableView {
+                self.syncVisibleQueueRowStates()
+            }
+        }
+    }
+
+    func syncVisibleCatalogRowStates() {
+        let range = self.catalogTableView.rows(in: self.catalogTableView.visibleRect)
+        guard range.length > 0 else { return }
+        for row in range.location ..< (range.location + range.length) {
+            guard self.catalogRows.indices.contains(row),
+                  let cell = self.catalogTableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? LandscapeCatalogRowView
+            else { continue }
+            let item = self.catalogRows[row]
+            cell.isRowSelected = self.catalogTableView.selectedRowIndexes.contains(row)
+            cell.isHovered = (row == self.catalogTableView.hoveredRow)
+            cell.isPlayingTrack = self.isCatalogRowPlaying(item)
+            cell.isLiked = item.song.map { SongLikeStatusManager.shared.status(for: $0.videoId) == .like } ?? false
+        }
+    }
+
+    func syncVisibleQueueRowStates() {
+        let range = self.queueTableView.rows(in: self.queueTableView.visibleRect)
+        guard range.length > 0 else { return }
+        for row in range.location ..< (range.location + range.length) {
+            guard self.queueTracks.indices.contains(row),
+                  let cell = self.queueTableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? LandscapeQueueRowView
+            else { continue }
+            let track = self.queueTracks[row]
+            cell.isRowSelected = self.queueTableView.selectedRowIndexes.contains(row)
+            cell.isHovered = (row == self.queueTableView.hoveredRow)
+            cell.isPlayingTrack = (row == self.queueCurrentIndex)
+            cell.isLiked = track.song.map { SongLikeStatusManager.shared.status(for: $0.videoId) == .like } ?? false
+        }
+    }
+
+    private func updateCatalogHover(oldRow: Int, newRow: Int) {
+        if oldRow >= 0,
+           let oldCell = self.catalogTableView.view(atColumn: 0, row: oldRow, makeIfNecessary: false) as? LandscapeCatalogRowView
+        {
+            oldCell.isHovered = false
+        }
+        if newRow >= 0,
+           let newCell = self.catalogTableView.view(atColumn: 0, row: newRow, makeIfNecessary: false) as? LandscapeCatalogRowView
+        {
+            newCell.isHovered = true
+        }
+    }
+
+    private func updateQueueHover(oldRow: Int, newRow: Int) {
+        if oldRow >= 0,
+           let oldCell = self.queueTableView.view(atColumn: 0, row: oldRow, makeIfNecessary: false) as? LandscapeQueueRowView
+        {
+            oldCell.isHovered = false
+        }
+        if newRow >= 0,
+           let newCell = self.queueTableView.view(atColumn: 0, row: newRow, makeIfNecessary: false) as? LandscapeQueueRowView
+        {
+            newCell.isHovered = true
         }
     }
 
@@ -1745,6 +2654,29 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
 
         switch self.paneMode {
         case .catalog:
+            if self.showsPlaylistToolbar {
+                WenampTokens.surfaceControlWell.setFill()
+                self.playlistToolbarRect.fill()
+                WenampTokens.edgeDivider.setFill()
+                NSRect(x: self.playlistToolbarRect.minX, y: self.playlistToolbarRect.maxY - px, width: self.playlistToolbarRect.width, height: px).fill()
+                if let opened = self.openedPlaylist {
+                    let titleX = self.playlistBackBtn.frame.maxX + 8.0
+                    let rightEdge = opened.canDelete ? self.playlistRenameBtn.frame.minX - 8.0 : self.playlistToolbarRect.maxX - 8.0
+                    WenampTokens.attributed(
+                        opened.title,
+                        font: WenampTokens.uiFont(size: 6.8, weight: .semibold),
+                        color: WenampTokens.textPrimary
+                    ).draw(in: NSRect(x: titleX, y: self.playlistToolbarRect.minY + 4.0, width: max(40.0, rightEdge - titleX), height: 10.0))
+                } else {
+                    WenampTokens.attributed(
+                        "YOUR YOUTUBE MUSIC PLAYLISTS",
+                        font: WenampTokens.monoFont(size: 5.0, weight: .semibold),
+                        color: WenampTokens.textSecondary,
+                        tracking: 0.4,
+                        alignment: .right
+                    ).draw(in: NSRect(x: self.playlistToolbarRect.maxX - 180.0, y: self.playlistToolbarRect.minY + 5.5, width: 173.0, height: 8.0))
+                }
+            }
             self.drawColumnHeader(in: self.headerRect, px: px)
             self.drawCatalogOverlayIfNeeded()
             let count = self.catalogRows.count
@@ -1771,8 +2703,8 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
             }
             self.drawFooter(left: self.queueTimingText, right: self.queueSourceSummary, px: px)
 
-        case .lyrics:
-            break // Lyrics pane draws its own reading well + footer
+        case .lyrics, .video:
+            break // Lyrics & Video sub-panes draw their own surfaces and footers
         }
     }
 
@@ -1782,7 +2714,7 @@ final class LandscapeLibraryFrameView: NSView, NSTableViewDataSource, NSTableVie
         WenampTokens.edgeDivider.setFill()
         NSRect(x: rect.minX, y: rect.maxY - px, width: rect.width, height: px).fill()
 
-        let cols = LandscapeCatalogColumns.compute(width: rect.width, y: rect.minY + 3.8, height: 8.5)
+        let cols = LandscapeCatalogColumns.compute(originX: rect.minX, width: rect.width, y: rect.minY + 3.8, height: 8.5)
         let font = WenampTokens.monoFont(size: 5.2, weight: .semibold)
         let color = WenampTokens.textSecondary
 
@@ -1977,8 +2909,8 @@ final class LandscapeAccountFooterView: NSView {
 
 @MainActor
 final class LandscapeQueueSwitchButton: NSView {
-    var countText: String = "0" { didSet { self.needsDisplay = true } }
-    var isSelectedMode: Bool = false { didSet { self.needsDisplay = true } }
+    var countText: String = "0" { didSet { if self.countText != oldValue { self.needsDisplay = true } } }
+    var isSelectedMode: Bool = false { didSet { if self.isSelectedMode != oldValue { self.needsDisplay = true } } }
     var onClick: (() -> Void)?
 
     private var isHovered = false
@@ -2062,16 +2994,43 @@ final class LandscapeQueueSwitchButton: NSView {
 @MainActor
 private final class LandscapeCatalogRowView: NSView {
     var indexNumber: Int = 1
-    var rowData: MediaLibraryCatalogRow?
-    var isRowSelected: Bool = false { didSet { self.updateActionVisibility() } }
-    var isPlayingTrack: Bool = false
-    var isLiked: Bool = false { didSet { self.updateLikeIcon() } }
+    var rowData: MediaLibraryCatalogRow? { didSet { self.updateActionVisibility() } }
+    var isRowSelected: Bool = false {
+        didSet {
+            if self.isRowSelected != oldValue {
+                self.updateActionVisibility()
+                self.needsDisplay = true
+            }
+        }
+    }
+
+    var isHovered: Bool = false {
+        didSet {
+            if self.isHovered != oldValue {
+                self.updateActionVisibility()
+                self.needsDisplay = true
+            }
+        }
+    }
+
+    var isPlayingTrack: Bool = false {
+        didSet {
+            if self.isPlayingTrack != oldValue {
+                self.needsDisplay = true
+            }
+        }
+    }
+
+    var isLiked: Bool = false {
+        didSet {
+            if self.isLiked != oldValue {
+                self.updateLikeIcon()
+            }
+        }
+    }
 
     var onLike: (() -> Void)?
     var onAddToQueue: (() -> Void)?
-
-    private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     private let likeBtn = WenampHardwareButton(frame: .zero, style: .icon(.heart, size: 6.0), accessibilityLabel: "Like track")
     private let addBtn = WenampHardwareButton(frame: .zero, style: .icon(.plus, size: 5.8), accessibilityLabel: "Add to Queue")
@@ -2107,17 +3066,6 @@ private final class LandscapeCatalogRowView: NSView {
         self.addBtn.frame = NSRect(x: cols.actionsRect.maxX - btnW, y: btnY, width: btnW, height: btnH)
         self.likeBtn.frame = NSRect(x: self.addBtn.frame.minX - 3.5 - btnW, y: btnY, width: btnW, height: btnH)
     }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { self.removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: self.bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
-        self.addTrackingArea(area)
-        self.tracking = area
-    }
-
-    override func mouseEntered(with _: NSEvent) { self.isHovered = true; self.updateActionVisibility(); self.needsDisplay = true }
-    override func mouseExited(with _: NSEvent) { self.isHovered = false; self.updateActionVisibility(); self.needsDisplay = true }
 
     private func updateActionVisibility() {
         let show = (self.isHovered || self.isRowSelected) && (self.rowData?.song != nil || self.rowData?.localTrack != nil)
@@ -2175,16 +3123,43 @@ private final class LandscapeCatalogRowView: NSView {
 @MainActor
 private final class LandscapeQueueRowView: NSView {
     var indexNumber: Int = 1
-    var track: WenampTrack?
-    var isRowSelected: Bool = false { didSet { self.updateActionVisibility() } }
-    var isPlayingTrack: Bool = false
-    var isLiked: Bool = false { didSet { self.updateLikeIcon() } }
+    var track: WenampTrack? { didSet { self.updateActionVisibility() } }
+    var isRowSelected: Bool = false {
+        didSet {
+            if self.isRowSelected != oldValue {
+                self.updateActionVisibility()
+                self.needsDisplay = true
+            }
+        }
+    }
+
+    var isHovered: Bool = false {
+        didSet {
+            if self.isHovered != oldValue {
+                self.updateActionVisibility()
+                self.needsDisplay = true
+            }
+        }
+    }
+
+    var isPlayingTrack: Bool = false {
+        didSet {
+            if self.isPlayingTrack != oldValue {
+                self.needsDisplay = true
+            }
+        }
+    }
+
+    var isLiked: Bool = false {
+        didSet {
+            if self.isLiked != oldValue {
+                self.updateLikeIcon()
+            }
+        }
+    }
 
     var onLike: (() -> Void)?
     var onRemove: (() -> Void)?
-
-    private var isHovered = false
-    private var tracking: NSTrackingArea?
 
     private let likeBtn = WenampHardwareButton(frame: .zero, style: .icon(.heart, size: 6.0), accessibilityLabel: "Like track")
     private let removeBtn = WenampHardwareButton(frame: .zero, style: .icon(.close, size: 5.5), accessibilityLabel: "Remove from Queue")
@@ -2220,17 +3195,6 @@ private final class LandscapeQueueRowView: NSView {
         self.removeBtn.frame = NSRect(x: cols.actionsRect.maxX - btnW, y: btnY, width: btnW, height: btnH)
         self.likeBtn.frame = NSRect(x: self.removeBtn.frame.minX - 3.5 - btnW, y: btnY, width: btnW, height: btnH)
     }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { self.removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: self.bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
-        self.addTrackingArea(area)
-        self.tracking = area
-    }
-
-    override func mouseEntered(with _: NSEvent) { self.isHovered = true; self.updateActionVisibility(); self.needsDisplay = true }
-    override func mouseExited(with _: NSEvent) { self.isHovered = false; self.updateActionVisibility(); self.needsDisplay = true }
 
     private func updateActionVisibility() {
         let show = (self.isHovered || self.isRowSelected) && (self.track != nil)
@@ -2283,8 +3247,77 @@ private final class LandscapeQueueRowView: NSView {
     }
 }
 
+/// Table view that tracks row hover cleanly at the table level (single tracking area),
+/// eliminating row flicker during playback ticks, scrolling, and action-button hover.
 @MainActor
-final class LandscapeQueueTableView: NSTableView {
+class LandscapeHoverTableView: NSTableView {
+    private(set) var hoveredRow: Int = -1
+    var onHoveredRowChanged: ((_ oldRow: Int, _ newRow: Int) -> Void)?
+
+    private var hoverTrackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = self.hoverTrackingArea {
+            self.removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        self.addTrackingArea(area)
+        self.hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        self.updateHoveredRow(from: event.locationInWindow)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        self.updateHoveredRow(from: event.locationInWindow)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        let local = self.convert(event.locationInWindow, from: nil)
+        if !self.visibleRect.contains(local) {
+            self.setHoveredRow(-1)
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        super.scrollWheel(with: event)
+        self.refreshHoverFromCurrentMouse()
+    }
+
+    func refreshHoverFromCurrentMouse() {
+        guard let window = self.window else {
+            self.setHoveredRow(-1)
+            return
+        }
+        self.updateHoveredRow(from: window.mouseLocationOutsideOfEventStream)
+    }
+
+    private func updateHoveredRow(from windowPoint: NSPoint) {
+        let local = self.convert(windowPoint, from: nil)
+        let next = self.visibleRect.contains(local) ? self.row(at: local) : -1
+        self.setHoveredRow(next)
+    }
+
+    private func setHoveredRow(_ next: Int) {
+        guard next != self.hoveredRow else { return }
+        let old = self.hoveredRow
+        self.hoveredRow = next
+        self.onHoveredRowChanged?(old, next)
+    }
+}
+
+@MainActor
+final class LandscapeQueueTableView: LandscapeHoverTableView {
     var onDeletePressed: (() -> Void)?
     var onReturnPressed: (() -> Void)?
 
@@ -2482,5 +3515,98 @@ private final class LandscapeLyricRowCell: NSView {
         let color = self.isActiveLine ? WenampTokens.signalPhosphor : WenampTokens.textSecondary
         WenampTokens.attributed(self.lyricText, font: font, color: color)
             .draw(in: NSRect(x: textX, y: self.isActiveLine ? 5.5 : 6.5, width: b.width - textX - 8.0, height: 14.0))
+    }
+}
+
+// MARK: - Live Search Suggestions Dropdown
+
+@MainActor
+private final class LandscapeSearchSuggestionsView: NSView {
+    var suggestions: [String] = [] {
+        didSet {
+            self.selectedIndex = -1
+            self.needsDisplay = true
+        }
+    }
+
+    var onSelectSuggestion: ((String) -> Void)?
+
+    private var selectedIndex: Int = -1
+    private var tracking: NSTrackingArea?
+
+    var selectedSuggestion: String? {
+        self.suggestions.indices.contains(self.selectedIndex) ? self.suggestions[self.selectedIndex] : nil
+    }
+
+    override var isFlipped: Bool { true }
+
+    func moveSelection(delta: Int) {
+        guard !self.suggestions.isEmpty else { return }
+        if self.selectedIndex < 0 {
+            self.selectedIndex = delta > 0 ? 0 : (self.suggestions.count - 1)
+        } else {
+            self.selectedIndex = (self.selectedIndex + delta + self.suggestions.count) % self.suggestions.count
+        }
+        self.needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { self.removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: self.bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self)
+        self.addTrackingArea(area)
+        self.tracking = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let local = self.convert(event.locationInWindow, from: nil)
+        let idx = Int(((local.y - 2.0) / 17.0).rounded(.down))
+        let next = self.suggestions.indices.contains(idx) ? idx : -1
+        if next != self.selectedIndex {
+            self.selectedIndex = next
+            self.needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with _: NSEvent) {
+        if self.selectedIndex != -1 {
+            self.selectedIndex = -1
+            self.needsDisplay = true
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let local = self.convert(event.locationInWindow, from: nil)
+        let idx = Int(((local.y - 2.0) / 17.0).rounded(.down))
+        guard self.suggestions.indices.contains(idx) else { return }
+        self.onSelectSuggestion?(self.suggestions[idx])
+    }
+
+    override func draw(_: NSRect) {
+        let b = self.bounds
+        WenampChrome.drawRaisedBox(in: b, view: self, fill: WenampTokens.surfaceControlWell)
+        let px = WenampChrome.hairlineWidth(in: self)
+
+        for (i, text) in self.suggestions.enumerated() {
+            let rowRect = NSRect(x: 1.0, y: 2.0 + CGFloat(i) * 17.0, width: b.width - 2.0, height: 17.0)
+            let isSelected = (i == self.selectedIndex)
+            if isSelected {
+                WenampTokens.surfaceSelected.setFill()
+                rowRect.fill()
+            }
+            if i < self.suggestions.count - 1 {
+                WenampTokens.edgeDivider.withAlphaComponent(0.5).setFill()
+                NSRect(x: 4.0, y: rowRect.maxY - px, width: b.width - 8.0, height: px).fill()
+            }
+            WenampIcon.search.draw(
+                in: NSRect(x: 7.0, y: rowRect.midY - 3.0, width: 6.0, height: 6.0),
+                color: isSelected ? WenampTokens.textPrimary : WenampTokens.textSecondary
+            )
+            WenampTokens.attributed(
+                text,
+                font: WenampTokens.uiFont(size: 7.0, weight: isSelected ? .semibold : .regular),
+                color: isSelected ? WenampTokens.textPrimary : WenampTokens.textSecondary
+            ).draw(in: NSRect(x: 18.0, y: rowRect.midY - 4.8, width: b.width - 24.0, height: 10.0))
+        }
     }
 }

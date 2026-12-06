@@ -178,6 +178,8 @@ protocol YTMusicClientProtocol: Sendable {
 
     func deletePlaylist(playlistId: String) async throws
 
+    func renamePlaylist(playlistId: String, title: String) async throws
+
     func getAddToPlaylistOptions(videoId: String) async throws -> AddToPlaylistMenu
 
     func addSongToPlaylist(videoId: String, playlistId: String) async throws

@@ -38,6 +38,7 @@ class WenampBorderlessWindow: NSWindow {
         )
 
         self.isMovableByWindowBackground = false
+        self.appearance = WenampThemeManager.shared.nsAppearance
         self.backgroundColor = WenampTokens.surfaceChassis
         self.isOpaque = true
         self.hasShadow = true
@@ -87,6 +88,20 @@ class WenampBorderlessWindow: NSWindow {
         self.scaledRootView.setBoundsSize(self.logicalSize)
         self.scaledRootView.needsLayout = true
         self.scaledRootView.needsDisplay = true
+    }
+
+    func applyThemeAppearance() {
+        self.appearance = WenampThemeManager.shared.nsAppearance
+        self.backgroundColor = WenampTokens.surfaceChassis
+        Self.markSubtreeNeedsDisplay(self.scaledRootView)
+        self.invalidateShadow()
+    }
+
+    private static func markSubtreeNeedsDisplay(_ view: NSView) {
+        view.needsDisplay = true
+        for child in view.subviews {
+            self.markSubtreeNeedsDisplay(child)
+        }
     }
 
     override func becomeKey() {

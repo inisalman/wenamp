@@ -48,6 +48,11 @@ final class JumpToFileWindow: WenampBorderlessWindow {
         }
     }
 
+    override func applyThemeAppearance() {
+        self.bodyView.applyThemeColors()
+        super.applyThemeAppearance()
+    }
+
     func present(restoringFocusTo previousWindow: NSWindow?) {
         self.previousKeyWindow = previousWindow
         self.reloadMatches()
@@ -166,6 +171,17 @@ private final class JumpToFileBodyView: NSView, NSTableViewDataSource, NSTableVi
     @available(*, unavailable)
     required init?(coder _: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func applyThemeColors() {
+        self.filterField.textColor = WenampTokens.textPrimary
+        self.filterField.placeholderAttributedString = WenampTokens.attributed(
+            "Filter current queue...",
+            font: WenampTokens.uiFont(size: 7.0, weight: .regular),
+            color: WenampTokens.textSecondary
+        )
+        self.tableView.reloadData()
+        self.needsDisplay = true
     }
 
     func applyFilter() {

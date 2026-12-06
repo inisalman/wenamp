@@ -23,6 +23,7 @@ final class WenampWindowCoordinator: NSObject {
     let unifiedWindow: WenampUnifiedWindow
     let jumpToFileWindow: JumpToFileWindow
     let skinSwitcherWindow: SkinSwitcherWindow
+    let videoPiPWindow: WenampVideoPiPWindow
     private var aboutWindow: WenampAboutWindow?
 
     private(set) var isAlwaysOnTop: Bool = false
@@ -46,6 +47,7 @@ final class WenampWindowCoordinator: NSObject {
 
         self.jumpToFileWindow = JumpToFileWindow(coordinator: playbackCoordinator, initialOrigin: NSPoint(x: 200, y: 300))
         self.skinSwitcherWindow = SkinSwitcherWindow(initialOrigin: NSPoint(x: 240, y: 340))
+        self.videoPiPWindow = WenampVideoPiPWindow(initialOrigin: NSPoint(x: 96, y: 96))
 
         super.init()
 
@@ -74,6 +76,7 @@ final class WenampWindowCoordinator: NSObject {
     func showInitialWindows() {
         SkinManager.shared.restorePersistedSkin()
         self.applySkinToAllPanels()
+        self.applyThemeToAllWindows()
         self.syncSingletonWebViewHost()
 
         self.unifiedWindow.relayoutPanels(recenterOnScreen: true)
@@ -91,23 +94,69 @@ final class WenampWindowCoordinator: NSObject {
     func showAboutPanel() {
         let about = self.aboutWindow ?? WenampAboutWindow()
         self.aboutWindow = about
+        about.applyThemeAppearance()
         self.centerModalWindow(about, over: self.unifiedWindow)
         about.makeKeyAndOrderFront(nil)
     }
 
+    func toggleTheme() {
+        WenampThemeManager.shared.toggleDarkLight()
+    }
+
+    func setThemeMode(_ mode: WenampThemeMode) {
+        WenampThemeManager.shared.setMode(mode)
+    }
+
+    func applyThemeToAllWindows() {
+        self.unifiedWindow.applyThemeAppearance()
+        self.jumpToFileWindow.applyThemeAppearance()
+        self.skinSwitcherWindow.applyThemeAppearance()
+        self.videoPiPWindow.applyThemeAppearance()
+        self.aboutWindow?.applyThemeAppearance()
+        self.playerController.updateThemeButtonAppearance()
+        self.playerController.refreshAll()
+        self.eqDrawerController.refreshAll()
+        self.workspaceController.frameView.applyThemeAppearance()
+        self.workspaceController.refreshAll()
+    }
+
     func syncSingletonWebViewHost() {
         let usesCookieFree = self.playbackCoordinator.authService.shouldUseCookieFreePlaybackDataStore
-        if self.lastCookieFreeMode == usesCookieFree, SingletonPlayerWebView.shared.webView != nil {
-            SingletonPlayerWebView.shared.ensureInHierarchy(container: self.unifiedWindow.hiddenWebViewHost)
-            return
+        let needsCreate = (self.lastCookieFreeMode != usesCookieFree) || (SingletonPlayerWebView.shared.webView == nil)
+        if needsCreate {
+            self.lastCookieFreeMode = usesCookieFree
+            _ = SingletonPlayerWebView.shared.getWebView(
+                webKitManager: self.playbackCoordinator.webKitManager,
+                playerService: self.playbackCoordinator.playerService,
+                usesCookieFreeDataStore: usesCookieFree
+            )
         }
-        self.lastCookieFreeMode = usesCookieFree
-        _ = SingletonPlayerWebView.shared.getWebView(
-            webKitManager: self.playbackCoordinator.webKitManager,
-            playerService: self.playbackCoordinator.playerService,
-            usesCookieFreeDataStore: usesCookieFree
-        )
-        SingletonPlayerWebView.shared.ensureInHierarchy(container: self.unifiedWindow.hiddenWebViewHost)
+
+        let hasStreamVideo = (self.playbackCoordinator.currentTrack?.song != nil)
+        let targetContainer: NSView
+        let targetMode: SingletonPlayerWebView.DisplayMode
+
+        if self.videoPiPWindow.isVisible, hasStreamVideo {
+            targetContainer = self.videoPiPWindow.videoStageContainer
+            targetMode = .video
+        } else if self.workspaceController.paneMode == .video,
+                  !self.playerController.isShaded,
+                  self.unifiedWindow.isVisible,
+                  hasStreamVideo
+        {
+            targetContainer = self.workspaceController.frameView.videoView.videoStageContainer
+            targetMode = .video
+        } else {
+            targetContainer = self.unifiedWindow.hiddenWebViewHost
+            targetMode = .hidden
+        }
+
+        let containerChanged = (SingletonPlayerWebView.shared.webView?.superview !== targetContainer)
+        SingletonPlayerWebView.shared.ensureInHierarchy(container: targetContainer)
+        SingletonPlayerWebView.shared.updateDisplayMode(targetMode)
+        if containerChanged, targetMode == .video {
+            SingletonPlayerWebView.shared.refreshVideoModeCSS()
+        }
     }
 
     // MARK: - Panel & View Toggles
@@ -150,6 +199,47 @@ final class WenampWindowCoordinator: NSObject {
         }
         self.workspaceController.toggleLyricsPane()
         self.unifiedWindow.syncPlayerToggleLEDs()
+        self.syncSingletonWebViewHost()
+    }
+
+    func toggleVideo() {
+        if self.playerController.isShaded {
+            self.playerController.setShaded(false)
+            self.unifiedWindow.relayoutPanels()
+        }
+        self.workspaceController.toggleVideoPane()
+        self.unifiedWindow.syncPlayerToggleLEDs()
+        self.syncSingletonWebViewHost()
+    }
+
+    func toggleFloatingVideoPiP() {
+        if self.videoPiPWindow.isVisible {
+            self.closeFloatingVideoPiP(dockToVideoPane: true)
+        } else {
+            self.openFloatingVideoPiP()
+        }
+    }
+
+    private func openFloatingVideoPiP() {
+        let title = self.playbackCoordinator.currentTrack?.displayLine ?? "Wenamp Video"
+        self.videoPiPWindow.updatePlaybackInfo(title: title, isPlaying: self.playbackCoordinator.isPlaying)
+        self.videoPiPWindow.applyThemeAppearance()
+        self.videoPiPWindow.orderFront(nil)
+        self.workspaceController.isFloatingPiPActive = true
+        self.syncSingletonWebViewHost()
+    }
+
+    private func closeFloatingVideoPiP(dockToVideoPane: Bool) {
+        self.videoPiPWindow.orderOut(nil)
+        self.workspaceController.isFloatingPiPActive = false
+        if dockToVideoPane {
+            if self.playerController.isShaded {
+                self.playerController.setShaded(false)
+                self.unifiedWindow.relayoutPanels()
+            }
+            self.workspaceController.setPaneMode(.video)
+        }
+        self.syncSingletonWebViewHost()
     }
 
     func openJumpToFile() {
@@ -303,6 +393,10 @@ final class WenampWindowCoordinator: NSObject {
             self.toggleDoubleSize()
             return true
         }
+        if mods == [.command, .shift], chars == "l" {
+            self.toggleTheme()
+            return true
+        }
         if mods == [.command], chars == "t" {
             self.toggleAlwaysOnTop()
             return true
@@ -330,6 +424,7 @@ final class WenampWindowCoordinator: NSObject {
             case 5: self.toggleEqualizer(); return true     // G -> EQ drawer
             case 37: self.toggleMediaLibrary(); return true // L -> Media Library view
             case 16: self.toggleLyrics(); return true       // Y -> Synced Lyrics view
+            case 9: self.toggleVideo(); return true         // V -> Video / MV view
             default: break
             }
         }
@@ -361,7 +456,7 @@ final class WenampWindowCoordinator: NSObject {
     // MARK: - Wiring & Observers
 
     private func wireCallbacks() {
-        for window in [self.unifiedWindow, self.jumpToFileWindow, self.skinSwitcherWindow] as [WenampBorderlessWindow] {
+        for window in [self.unifiedWindow, self.jumpToFileWindow, self.skinSwitcherWindow, self.videoPiPWindow] as [WenampBorderlessWindow] {
             window.onKeyEvent = { [weak self] event in
                 self?.handleClassicHotkey(event) ?? false
             }
@@ -377,10 +472,12 @@ final class WenampWindowCoordinator: NSObject {
         self.playerController.onToggleEQ = { [weak self] in self?.toggleEqualizer() }
         self.playerController.onTogglePL = { [weak self] in self?.togglePlaylist() }
         self.playerController.onToggleML = { [weak self] in self?.toggleMediaLibrary() }
+        self.playerController.onToggleTheme = { [weak self] in self?.toggleTheme() }
         self.playerController.onToggleShade = { [weak self] in
             guard let self else { return }
             self.playerController.setShaded(!self.playerController.isShaded)
             self.unifiedWindow.relayoutPanels()
+            self.syncSingletonWebViewHost()
         }
         self.playerController.onMinimizeRequested = { [weak self] in self?.unifiedWindow.miniaturize(nil) }
         self.playerController.onOpenSkinSwitcher = { [weak self] in self?.openSkinSwitcher() }
@@ -397,13 +494,29 @@ final class WenampWindowCoordinator: NSObject {
         // Collapsible EQ drawer
         self.eqDrawerController.onCloseRequested = { [weak self] in self?.toggleEqualizer() }
 
-        // Shared Library / Catalog / Queue / Lyrics workspace
+        // Shared Library / Catalog / Queue / Lyrics / Video workspace
         self.workspaceController.onPaneModeChanged = { [weak self] _ in
             self?.unifiedWindow.syncPlayerToggleLEDs()
+            self?.syncSingletonWebViewHost()
         }
         self.workspaceController.onOpenFilePicker = { [weak self] in self?.presentOpenFilePicker() }
         self.workspaceController.onPromptYouTubeURL = { [weak self] in self?.presentAddYouTubeURLPrompt() }
         self.workspaceController.onOpenJumpToFile = { [weak self] in self?.openJumpToFile() }
+        self.workspaceController.onToggleFloatingPiP = { [weak self] in self?.toggleFloatingVideoPiP() }
+        self.workspaceController.onTriggerNativePiP = {
+            SingletonPlayerWebView.shared.toggleNativePictureInPicture()
+        }
+
+        // Floating Video PiP window controls
+        self.videoPiPWindow.onDockBack = { [weak self] in
+            self?.closeFloatingVideoPiP(dockToVideoPane: true)
+        }
+        self.videoPiPWindow.onClosePiP = { [weak self] in
+            self?.closeFloatingVideoPiP(dockToVideoPane: false)
+        }
+        self.videoPiPWindow.onPrev = { [weak self] in self?.playbackCoordinator.previous() }
+        self.videoPiPWindow.onPlayPause = { [weak self] in self?.playbackCoordinator.playPause() }
+        self.videoPiPWindow.onNext = { [weak self] in self?.playbackCoordinator.next() }
 
         // Popovers
         self.jumpToFileWindow.onSearchYouTubeMusic = { [weak self] query in
@@ -492,11 +605,25 @@ final class WenampWindowCoordinator: NSObject {
                 self?.applySkinToAllPanels()
             }
         })
+
+        self.observers.append(nc.addObserver(
+            forName: .wenampThemeDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.applyThemeToAllWindows()
+            }
+        })
     }
 
     private func refreshAllVisiblePanels() {
         self.syncSingletonWebViewHost()
         self.playbackCoordinator.isVisualizerVisible = self.unifiedWindow.isVisible
+        if self.videoPiPWindow.isVisible {
+            let title = self.playbackCoordinator.currentTrack?.displayLine ?? "Wenamp Video"
+            self.videoPiPWindow.updatePlaybackInfo(title: title, isPlaying: self.playbackCoordinator.isPlaying)
+        }
         guard self.unifiedWindow.isVisible else { return }
         self.playerController.refreshAll()
         if self.unifiedWindow.showEQ {
@@ -579,8 +706,24 @@ extension WenampWindowCoordinator: NSMenuDelegate {
         lyItem.state = (self.workspaceController.paneMode == .lyrics) ? .on : .off
         menu.addItem(lyItem)
 
+        let vidItem = self.menuItem("Video / MV (Alt+V)", #selector(self.mbToggleVideo))
+        vidItem.state = (self.workspaceController.paneMode == .video || self.videoPiPWindow.isVisible) ? .on : .off
+        menu.addItem(vidItem)
+
         menu.addItem(self.menuItem("Jump to File (J)", #selector(self.mbJump)))
         menu.addItem(.separator())
+
+        let themeMenuItem = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
+        let themeSub = NSMenu(title: "Theme")
+        for mode in WenampThemeMode.allCases {
+            let item = NSMenuItem(title: mode.displayName, action: #selector(self.mbSelectTheme(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = (WenampThemeManager.shared.mode == mode) ? .on : .off
+            themeSub.addItem(item)
+        }
+        themeMenuItem.submenu = themeSub
+        menu.addItem(themeMenuItem)
 
         let scaleMenuItem = NSMenuItem(title: "UI Scale", action: nil, keyEquivalent: "")
         let scaleSub = NSMenu(title: "UI Scale")
@@ -618,6 +761,7 @@ extension WenampWindowCoordinator: NSMenuDelegate {
     @objc private func mbToggleEQ() { self.toggleEqualizer() }
     @objc private func mbTogglePL() { self.togglePlaylist() }
     @objc private func mbToggleLyrics() { self.toggleLyrics() }
+    @objc private func mbToggleVideo() { self.toggleVideo() }
     @objc private func mbJump() { self.openJumpToFile() }
     @objc private func mbToggleTop() { self.toggleAlwaysOnTop() }
     @objc private func mbOpenSkins() { self.openSkinSwitcher() }
@@ -625,6 +769,12 @@ extension WenampWindowCoordinator: NSMenuDelegate {
     @objc private func mbSelectScale(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let mode = WenampScaleMode(rawValue: raw) {
             self.setScaleMode(mode)
+        }
+    }
+
+    @objc private func mbSelectTheme(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let mode = WenampThemeMode(rawValue: raw) {
+            self.setThemeMode(mode)
         }
     }
 }
@@ -704,7 +854,8 @@ private final class WenampAboutContentView: NSView {
         WenampChrome.drawChassisBackground(in: b, view: self)
 
         let displayWell = NSRect(x: 16, y: 24, width: b.width - 32, height: 94)
-        WenampChrome.drawLCDWell(in: displayWell, view: self)
+        // Official wenamp-logo.png has light wordmark artwork, so showcase it inside a dedicated dark plaque.
+        WenampChrome.drawRecessedBox(in: displayWell, view: self, fill: NSColor.wenampHex(0x11161D))
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
         WenampTokens.attributed(

@@ -16,6 +16,7 @@ enum WenampIcon: String, CaseIterable, Sendable {
     case library
     case lock
     case minimize
+    case moon
     case next
     case pause
     case play
@@ -29,6 +30,7 @@ enum WenampIcon: String, CaseIterable, Sendable {
     case shuffle
     case smartShuffle = "smart-shuffle"
     case stop
+    case sun
     case volume
 
     func makePath() -> (path: CGPath, usesEvenOdd: Bool) {
@@ -131,6 +133,15 @@ enum WenampIcon: String, CaseIterable, Sendable {
         case .minimize:
             rect(3, 11, 10, 2)
 
+        case .moon:
+            // Clean closed crescent moon (16x16 viewBox, Y-down)
+            p.move(to: CGPoint(x: 11.5, y: 2.2))
+            p.addCurve(to: CGPoint(x: 3.0, y: 8.5), control1: CGPoint(x: 6.0, y: 1.6), control2: CGPoint(x: 2.6, y: 4.5))
+            p.addCurve(to: CGPoint(x: 13.4, y: 11.8), control1: CGPoint(x: 3.5, y: 13.0), control2: CGPoint(x: 9.2, y: 15.2))
+            p.addCurve(to: CGPoint(x: 7.4, y: 7.8), control1: CGPoint(x: 10.0, y: 11.8), control2: CGPoint(x: 7.4, y: 10.3))
+            p.addCurve(to: CGPoint(x: 11.5, y: 2.2), control1: CGPoint(x: 7.4, y: 5.1), control2: CGPoint(x: 9.0, y: 3.1))
+            p.closeSubpath()
+
         case .next:
             rect(12, 3, 2, 10)
             poly([(2, 3), (11, 8), (2, 13)])
@@ -190,6 +201,17 @@ enum WenampIcon: String, CaseIterable, Sendable {
 
         case .stop:
             rect(3, 3, 10, 10)
+
+        case .sun:
+            p.addEllipse(in: CGRect(x: 5, y: 5, width: 6, height: 6))
+            rect(7.25, 1, 1.5, 2.5)
+            rect(7.25, 12.5, 1.5, 2.5)
+            rect(1, 7.25, 2.5, 1.5)
+            rect(12.5, 7.25, 2.5, 1.5)
+            poly([(2.5, 3.6), (3.6, 2.5), (5.2, 4.1), (4.1, 5.2)])
+            poly([(10.8, 11.9), (11.9, 10.8), (13.5, 12.4), (12.4, 13.5)])
+            poly([(12.4, 2.5), (13.5, 3.6), (11.9, 5.2), (10.8, 4.1)])
+            poly([(4.1, 10.8), (5.2, 11.9), (3.6, 13.5), (2.5, 12.4)])
 
         case .volume:
             poly([(2, 6), (5, 6), (9, 2), (9, 14), (5, 10), (2, 10)])

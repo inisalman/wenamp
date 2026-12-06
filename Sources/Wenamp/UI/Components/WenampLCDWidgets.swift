@@ -127,8 +127,8 @@ final class WenampSevenSegmentClockView: NSView {
 
         let sx = b.width / Self.viewBoxWidth
         let sy = b.height / Self.viewBoxHeight
-        let litColor = self.isActive ? WenampTokens.signalPhosphor : WenampTokens.signalStandby
-        let unlitColor = WenampTokens.signalStandby
+        let litColor = self.isActive ? WenampTokens.signalOLEDPhosphor : WenampTokens.signalOLEDStandby
+        let unlitColor = WenampTokens.signalOLEDStandby
 
         // Optional minus sign for remaining mode.
         if self.isRemaining, self.isActive {
@@ -235,7 +235,7 @@ final class WenampSpectrumView: NSView {
         switch self.mode {
         case .off:
             // Draw faint baseline ticks to signal visualizer is intentionally off.
-            WenampTokens.edgeDivider.withAlphaComponent(0.5).setFill()
+            WenampTokens.edgeOLEDDivider.withAlphaComponent(0.6).setFill()
             let bands = self.layoutStyle == .full19 ? 19 : 8
             let pitch: CGFloat = self.layoutStyle == .full19 ? 3.65 : 3.0
             let barW: CGFloat = self.layoutStyle == .full19 ? 2.65 : 2.0
@@ -270,7 +270,7 @@ final class WenampSpectrumView: NSView {
 
             // Draw faint standby floor segment when idle so the meter cavity reads as live hardware.
             if litSegments == 0 {
-                let floorColor = self.isIdlePermissionHint ? WenampTokens.edgeDivider : WenampTokens.signalStandby
+                let floorColor = self.isIdlePermissionHint ? WenampTokens.edgeOLEDDivider : WenampTokens.signalOLEDStandby
                 floorColor.setFill()
                 NSRect(x: x, y: b.maxY - segH, width: segW, height: segH).fill()
             }
@@ -317,19 +317,19 @@ final class WenampSpectrumView: NSView {
         // Exact docs/design/tokens.json `spectrum.colorsBottomUp`:
         // 0..4 phosphor, 5..6 amber, 7+ red.
         switch seg {
-        case 0 ... 4: return WenampTokens.signalPhosphor
-        case 5 ... 6: return WenampTokens.signalAmber
-        default: return WenampTokens.signalRed
+        case 0 ... 4: return WenampTokens.signalOLEDPhosphor
+        case 5 ... 6: return WenampTokens.signalOLEDAmber
+        default: return WenampTokens.signalOLEDRed
         }
     }
 
     private func drawOscilloscope(in b: NSRect, viscolors: [NSColor], usesClassicPalette: Bool) {
         let samples = self.frameData.oscilloscope
-        let color = usesClassicPalette ? viscolors[18] : WenampTokens.signalPhosphor
+        let color = usesClassicPalette ? viscolors[18] : WenampTokens.signalOLEDPhosphor
         let midY = b.midY
 
         if !self.frameData.isActive || samples.isEmpty {
-            WenampTokens.signalStandby.setFill()
+            WenampTokens.signalOLEDStandby.setFill()
             NSRect(x: b.minX, y: midY - 0.5, width: b.width, height: 1.0).fill()
             return
         }
@@ -369,7 +369,7 @@ final class WenampMarqueeView: NSView {
     }
 
     var fontSize: CGFloat = 7.5
-    var textColor: NSColor = WenampTokens.signalPhosphor
+    var textColor: NSColor?
     var scrollEnabled: Bool = true
 
     private var scrollOffset: CGFloat = 0
@@ -447,7 +447,7 @@ final class WenampMarqueeView: NSView {
         WenampTokens.attributed(
             self.text,
             font: WenampTokens.monoFont(size: self.fontSize, weight: .semibold),
-            color: self.textColor,
+            color: self.textColor ?? WenampTokens.signalOLEDPhosphor,
             tracking: -0.15,
             alignment: .left,
             lineBreakMode: .byClipping
@@ -485,7 +485,7 @@ final class WenampMarqueeView: NSView {
             let staticAttr = WenampTokens.attributed(
                 self.text,
                 font: WenampTokens.monoFont(size: self.fontSize, weight: .semibold),
-                color: self.textColor,
+                color: self.textColor ?? WenampTokens.signalOLEDPhosphor,
                 tracking: -0.15,
                 alignment: .left,
                 lineBreakMode: .byTruncatingTail

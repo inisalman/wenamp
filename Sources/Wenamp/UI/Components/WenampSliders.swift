@@ -247,7 +247,7 @@ final class WenampHorizontalSlider: NSView {
         default: 5.0
         }
         let railRect = NSRect(x: b.minX, y: b.midY - railH / 2.0, width: b.width, height: railH)
-        WenampChrome.drawRecessedBox(in: railRect, view: self, fill: WenampTokens.surfaceLCD, radius: 1.0)
+        WenampChrome.drawRecessedBox(in: railRect, view: self, fill: WenampTokens.surfaceOLED, radius: 1.0)
 
         let capW = self.capWidth
         let capH = self.capHeight
@@ -270,12 +270,12 @@ final class WenampHorizontalSlider: NSView {
                 let color: NSColor
                 if i < litCells {
                     switch i {
-                    case 0 ... 8: color = WenampTokens.signalPhosphor
-                    case 9 ... 10: color = WenampTokens.signalAmber
-                    default: color = WenampTokens.signalRed
+                    case 0 ... 8: color = WenampTokens.signalOLEDPhosphor
+                    case 9 ... 10: color = WenampTokens.signalOLEDAmber
+                    default: color = WenampTokens.signalOLEDRed
                     }
                 } else {
-                    color = WenampTokens.surfaceControlWell
+                    color = WenampTokens.surfaceOLEDWell
                 }
                 color.setFill()
                 NSRect(x: cx, y: railRect.minY + insetY, width: cellW, height: cellH).fill()
@@ -291,14 +291,14 @@ final class WenampHorizontalSlider: NSView {
             if abs(self.value) > 0.02 {
                 let startX = min(railRect.midX, capRect.midX)
                 let width = abs(capRect.midX - railRect.midX)
-                WenampTokens.signalPhosphor.withAlphaComponent(0.7).setFill()
+                WenampTokens.signalOLEDPhosphor.withAlphaComponent(0.75).setFill()
                 NSRect(x: startX, y: railRect.minY + 1.5, width: width, height: railRect.height - 3.0).fill()
             }
 
         case .seek, .compactRail:
             let fillW = max(0, capRect.midX - railRect.minX - 1.0)
             if fillW > 0 {
-                WenampTokens.signalPhosphor.setFill()
+                WenampTokens.signalOLEDPhosphor.setFill()
                 NSRect(x: railRect.minX + 1.0, y: railRect.minY + 1.5, width: fillW, height: railRect.height - 3.0).fill()
             }
         }
@@ -503,7 +503,7 @@ final class WenampEQFaderView: NSView {
 
         // Vertical recessed slot (3 × 33.5 pt)
         let slotRect = NSRect(x: rack.minX + 5.0, y: rack.minY, width: 3.0, height: rack.height)
-        WenampChrome.drawRecessedBox(in: slotRect, view: self, fill: WenampTokens.surfaceLCD, radius: 0.5)
+        WenampChrome.drawRecessedBox(in: slotRect, view: self, fill: WenampTokens.surfaceOLED, radius: 0.5)
 
         // Center 0 dB tick marks on either side of the slot
         let px = WenampChrome.hairlineWidth(in: self)
@@ -522,7 +522,7 @@ final class WenampEQFaderView: NSView {
             let fillTop = capRect.midY
             let fillH = max(0, slotRect.maxY - fillTop - 1.0)
             if fillH > 0 {
-                let signalColor: NSColor = self.gainDB >= 8 ? WenampTokens.signalAmber : WenampTokens.signalPhosphor
+                let signalColor: NSColor = self.gainDB >= 8 ? WenampTokens.signalOLEDAmber : WenampTokens.signalOLEDPhosphor
                 signalColor.setFill()
                 NSRect(x: slotRect.minX + 1.0, y: fillTop, width: 1.0, height: fillH).fill()
             }
@@ -570,7 +570,7 @@ final class WenampEQSplineView: NSView {
 
     override func draw(_: NSRect) {
         let b = self.bounds
-        WenampChrome.drawLCDWell(in: b, view: self)
+        WenampChrome.drawOLEDWell(in: b, view: self)
 
         let splineRect = NSRect(x: 28.0, y: 3.0, width: b.width - 34.0, height: b.height - 6.0)
 
@@ -593,7 +593,7 @@ final class WenampEQSplineView: NSView {
             let attr = WenampTokens.attributed(
                 text,
                 font: WenampTokens.monoFont(size: 4.5, weight: .regular),
-                color: WenampTokens.textSecondary,
+                color: WenampTokens.textOLEDSecondary,
                 alignment: .right
             )
             attr.draw(in: NSRect(x: 3.0, y: y, width: 22.0, height: 6.5))
@@ -601,19 +601,19 @@ final class WenampEQSplineView: NSView {
 
         // Guide lines (+12, 0, -12 dB + vertical band grid)
         let px = WenampChrome.hairlineWidth(in: self)
-        WenampTokens.edgeDivider.setFill()
+        WenampTokens.edgeOLEDDivider.setFill()
         NSRect(x: splineRect.minX, y: splineRect.minY, width: splineRect.width, height: px).fill()
         NSRect(x: splineRect.minX, y: splineRect.maxY - px, width: splineRect.width, height: px).fill()
 
         // Vertical guides across the 10 bands
-        WenampTokens.edgeDivider.withAlphaComponent(0.5).setFill()
+        WenampTokens.edgeOLEDDivider.withAlphaComponent(0.55).setFill()
         for i in 1 ..< 10 {
             let gx = splineRect.minX + splineRect.width * CGFloat(i) / 10.0
             NSRect(x: gx, y: splineRect.minY, width: px, height: splineRect.height).fill()
         }
 
         // Center 0 dB reference guide (slightly brighter)
-        WenampTokens.edgeHighlight.withAlphaComponent(0.75).setFill()
+        WenampTokens.edgeOLEDHighlight.withAlphaComponent(0.75).setFill()
         NSRect(x: splineRect.minX, y: splineRect.midY, width: splineRect.width, height: px).fill()
 
         // Natural cubic spline curve
@@ -654,13 +654,13 @@ final class WenampEQSplineView: NSView {
         let maxBoost = gains.max() ?? 0
         let strokeColor: NSColor
         if !self.isEQActive {
-            strokeColor = WenampTokens.textSecondary.withAlphaComponent(0.6)
+            strokeColor = WenampTokens.textOLEDSecondary.withAlphaComponent(0.6)
         } else if maxBoost >= 10.5 {
-            strokeColor = WenampTokens.signalRed
+            strokeColor = WenampTokens.signalOLEDRed
         } else if maxBoost >= 7.5 {
-            strokeColor = WenampTokens.signalAmber
+            strokeColor = WenampTokens.signalOLEDAmber
         } else {
-            strokeColor = WenampTokens.signalPhosphor
+            strokeColor = WenampTokens.signalOLEDPhosphor
         }
 
         strokeColor.withAlphaComponent(0.14).setFill()

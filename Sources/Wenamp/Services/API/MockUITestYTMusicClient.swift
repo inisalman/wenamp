@@ -391,6 +391,8 @@ final class MockUITestYTMusicClient: YTMusicClientProtocol {
 
     func deletePlaylist(playlistId _: String) async throws {}
 
+    func renamePlaylist(playlistId _: String, title _: String) async throws {}
+
     func getAddToPlaylistOptions(videoId _: String) async throws -> AddToPlaylistMenu {
         AddToPlaylistMenu(
             title: "Add to playlist",

@@ -464,6 +464,8 @@ final class MediaLibraryPanelController: NSObject {
                     try await self.coordinator.ytMusicClient.searchPlaylists(query: trimmed)
                 case .videos:
                     try await self.coordinator.ytMusicClient.searchVideos(query: trimmed)
+                case .podcasts:
+                    try await self.coordinator.ytMusicClient.searchPodcasts(query: trimmed)
                 }
                 guard !Task.isCancelled else { return }
 
@@ -917,6 +919,7 @@ enum MediaLibrarySearchFilter: String, CaseIterable {
     case artists = "Artists"
     case playlists = "Playlists"
     case videos = "Videos"
+    case podcasts = "Podcasts"
 }
 
 struct MediaLibraryQuickPickItem {
@@ -940,6 +943,8 @@ struct MediaLibraryCatalogRow {
     let isVideo: Bool
     let playlistId: String?
     let albumId: String?
+    var podcastShowId: String? = nil
+    var canDeletePlaylist: Bool = false
 
     var playbackVideoId: String? { self.song?.videoId }
 }

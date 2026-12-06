@@ -165,11 +165,11 @@ Setiap fase menghasilkan build yang bisa dijalankan dan diverifikasi secara inde
 - [x] Implementasi borderless Neo-Retro companion chrome (ikut magnetic docking, Shade Mode, & Double Size 2×, mengikuti palet `pledit.txt` saat skin `.wsz` aktif).
 - [x] **Media Library Window (`Alt+L`):**
   - Sidebar navigasi klasik (Home, Explore, Search, Liked Songs, Playlists, Albums, Artists, History, Local Music).
-  - Real-time search + filter tabs (`Songs / Albums / Artists / Playlists / Videos`) + Quick Picks 6-tile shelf + hover Like / Add to Queue.
+  - Real-time search + live search suggestions + filter tabs (`Songs / Albums / Artists / Playlists / Videos / Podcasts`) + hover Like / Add to Queue + aksi klik kanan lengkap (Play Next, Dislike, Add to YTMusic Playlist, Copy Link, Playlist CRUD create/rename/delete/remove track).
   - Status login akun Google & tombol Sign In / Sign Out.
 - [x] **Synced Lyrics Window (`Alt+Y`):** Synced lyrics dengan auto-scroll (`SYNC ON`), highlight baris aktif phosphor, click-to-seek, dan playback seek rail.
 - [x] **Skin Switcher Window (`O`):** Preview shelf built-in + `.wsz` terpasang dan live loader `.wsz`.
-- [ ] **Video / MV Window (`Alt+V`):** Embed layer video dari `SingletonPlayerWebView` untuk MV/YouTube video + PiP toggle.
+- [x] **Video / MV Pane (`Alt+V`) + PiP:** Embed live video dari `SingletonPlayerWebView` di shared pane Landscape + floating always-on-top resizable PiP window (`POP OUT PiP` / `DOCK`) + native WebKit PiP trigger tanpa memutus audio.
 - **Kriteria Selesai (Exit Gate):** User bisa 100% mencari lagu baru, mengelola antrian YouTube Music, membaca lirik tersinkron, dan mengganti `.wsz` skin dalam tampilan Neo-Retro / Winamp.
 
 ### Phase 5 — Dual-Source Local Audio (`AVAudioEngine` + CUE/FLAC) & Unified Queue
@@ -186,7 +186,7 @@ Setiap fase menghasilkan build yang bisa dijalankan dan diverifikasi secara inde
 - [ ] Preferences window lengkap & Mode Switcher (Classic ↔ Modern) + verifikasi end-to-end URL scheme (`wenamp://`), AppleScript, dan Shortcuts.
 - [ ] Audit performa live & penanganan edge-case audio device switching di perangkat nyata.
 - [x] Automated test suite (unit test `.wsz`/`region.txt`/`.eqf`/`.cue`/`.m3u`/`.pls` parsers, FFT spectrum analyzer, ring buffer, dan docking geometry math).
-- [ ] Script packaging `.dmg` (`scripts/create-dmg.sh`).
+- [x] Script packaging `.dmg` (`scripts/create-dmg.sh`).
 - **Kriteria Selesai (Exit Gate):** App siap pakai harian, nol crash pada skin rusak atau pergantian audio output device (AirPods ↔ Speaker), dan `.dmg` build berjalan mulus.
 
 ---

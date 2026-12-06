@@ -249,9 +249,22 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         windowMenu.addItem(self.menuItem("Show Queue", #selector(self.menuTogglePL), key: ""))
         windowMenu.addItem(self.menuItem("Show Media Library", #selector(self.menuToggleML), key: ""))
         windowMenu.addItem(self.menuItem("Show Synced Lyrics", #selector(self.menuToggleLyrics), key: ""))
+        windowMenu.addItem(self.menuItem("Show Video / MV", #selector(self.menuToggleVideo), key: ""))
         windowMenu.addItem(.separator())
         let doubleItem = self.menuItem("Toggle Large Scale", #selector(self.menuToggleDouble), key: "D")
         windowMenu.addItem(doubleItem)
+        let themeToggleItem = self.menuItem("Switch Light / Dark Theme", #selector(self.menuToggleTheme), key: "L")
+        windowMenu.addItem(themeToggleItem)
+        let themeSubItem = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
+        let themeSubmenu = NSMenu(title: "Appearance")
+        for mode in WenampThemeMode.allCases {
+            let item = NSMenuItem(title: mode.displayName, action: #selector(self.menuSelectTheme(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            themeSubmenu.addItem(item)
+        }
+        themeSubItem.submenu = themeSubmenu
+        windowMenu.addItem(themeSubItem)
         windowMenu.addItem(self.menuItem("Always on Top", #selector(self.menuToggleTop), key: "t"))
         windowMenu.addItem(.separator())
         windowMenu.addItem(self.menuItem("Skin Switcher...", #selector(self.menuSkins), key: ""))
@@ -280,7 +293,14 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
     @objc private func menuTogglePL() { self.windowCoordinator?.togglePlaylist() }
     @objc private func menuToggleML() { self.windowCoordinator?.toggleMediaLibrary() }
     @objc private func menuToggleLyrics() { self.windowCoordinator?.toggleLyrics() }
+    @objc private func menuToggleVideo() { self.windowCoordinator?.toggleVideo() }
     @objc private func menuToggleDouble() { self.windowCoordinator?.toggleDoubleSize() }
+    @objc private func menuToggleTheme() { self.windowCoordinator?.toggleTheme() }
+    @objc private func menuSelectTheme(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let mode = WenampThemeMode(rawValue: raw) {
+            self.windowCoordinator?.setThemeMode(mode)
+        }
+    }
     @objc private func menuToggleTop() { self.windowCoordinator?.toggleAlwaysOnTop() }
     @objc private func menuSkins() { self.windowCoordinator?.openSkinSwitcher() }
 

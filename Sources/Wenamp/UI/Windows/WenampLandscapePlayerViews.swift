@@ -18,6 +18,7 @@ final class LandscapePlayerController: NSObject {
     var onToggleEQ: (() -> Void)?
     var onTogglePL: (() -> Void)?
     var onToggleML: (() -> Void)?
+    var onToggleTheme: (() -> Void)?
     var onToggleShade: (() -> Void)?
     var onMinimizeRequested: (() -> Void)?
     var onOpenSkinSwitcher: (() -> Void)?
@@ -68,6 +69,19 @@ final class LandscapePlayerController: NSObject {
         self.fullContentView.mlToggle.isLit = isLibraryActive
         self.fullContentView.clutterA.isChecked = isAlwaysOnTop
         self.fullContentView.clutterD.isChecked = isLargeScale
+        self.updateThemeButtonAppearance()
+    }
+
+    func updateThemeButtonAppearance() {
+        let isLight = WenampThemeManager.shared.isLight
+        self.fullContentView.themeToggle.contentStyle = .iconAndText(
+            isLight ? .moon : .sun,
+            isLight ? "DARK" : "LIGHT",
+            fontSize: 5.3
+        )
+        self.fullContentView.themeToggle.toolTip = isLight
+            ? "Switch to Dark Theme (Cmd+Shift+L)"
+            : "Switch to Light Theme (Cmd+Shift+L)"
     }
 
     func refreshSkinDisplay() {
@@ -213,6 +227,7 @@ final class LandscapePlayerController: NSObject {
         v.eqToggle.actionHandler = { [weak self] in self?.onToggleEQ?() }
         v.plToggle.actionHandler = { [weak self] in self?.onTogglePL?() }
         v.mlToggle.actionHandler = { [weak self] in self?.onToggleML?() }
+        v.themeToggle.actionHandler = { [weak self] in self?.onToggleTheme?() }
 
         v.prevButton.actionHandler = { [weak self] in self?.coordinator.previous() }
         v.playButton.actionHandler = { [weak self] in self?.coordinator.play() }
@@ -300,6 +315,7 @@ final class LandscapeMainPlayerView: NSView {
     let eqToggle = WenampHardwareButton(frame: .zero, style: .ledText("EQ", fontSize: 5.5, ledOnRight: true), accessibilityLabel: "Toggle Graphic Equalizer", tooltip: "Show / Hide 10-Band EQ (Alt+G)")
     let plToggle = WenampHardwareButton(frame: .zero, style: .ledText("PL", fontSize: 5.5, ledOnRight: true), accessibilityLabel: "Show Queue", tooltip: "Switch to Playback Queue (Alt+E)")
     let mlToggle = WenampHardwareButton(frame: .zero, style: .ledText("ML", fontSize: 5.5, ledOnRight: true), accessibilityLabel: "Show Media Library", tooltip: "Switch to Media Library (Alt+L)")
+    let themeToggle = WenampHardwareButton(frame: .zero, style: .iconAndText(.sun, "LIGHT", fontSize: 5.3), accessibilityLabel: "Toggle Light or Dark Theme", tooltip: "Switch Dark / Light Theme (Cmd+Shift+L)")
 
     // Full-width Seek rail
     let seekSlider = WenampHorizontalSlider(frame: .zero, mode: .seek, accessibilityLabel: "Seek Track Position")
@@ -319,7 +335,7 @@ final class LandscapeMainPlayerView: NSView {
             self.prevButton, self.playButton, self.pauseButton, self.stopButton, self.nextButton, self.ejectButton,
             self.shuffleButton, self.repeatButton,
             self.volumeSlider, self.balanceSlider,
-            self.eqToggle, self.plToggle, self.mlToggle,
+            self.eqToggle, self.plToggle, self.mlToggle, self.themeToggle,
             self.seekSlider,
         ]
         for sub in subviews {
@@ -427,6 +443,7 @@ final class LandscapeMainPlayerView: NSView {
         self.eqToggle.frame = NSRect(x: volX, y: 42.5, width: visW, height: 14.0)
         self.plToggle.frame = NSRect(x: volX + (visW + visGap), y: 42.5, width: visW, height: 14.0)
         self.mlToggle.frame = NSRect(x: volX + (visW + visGap) * 2, y: 42.5, width: visW, height: 14.0)
+        self.themeToggle.frame = NSRect(x: balX + 86.5 - 48.0, y: 42.5, width: 48.0, height: 14.0)
 
         // Full-width seek rail
         self.seekSlider.frame = m.seekRect
@@ -442,22 +459,22 @@ final class LandscapeMainPlayerView: NSView {
         // Clutterbar recessed well
         WenampChrome.drawRecessedBox(in: m.clutterRect, view: self, fill: WenampTokens.surfaceControlWell)
 
-        // Wide OLED LCD well
-        WenampChrome.drawLCDWell(in: m.lcdRect, view: self)
+        // Wide OLED LCD well (stays smoked-glass obsidian with luminous phosphor in both Dark & Light themes)
+        WenampChrome.drawOLEDWell(in: m.lcdRect, view: self)
 
         // Play / Pause / Stop status glyph inside LCD top-left
         let glyphRect = NSRect(x: m.lcdRect.minX + 6.5, y: m.lcdRect.minY + 9.0, width: 5.5, height: 5.5)
         switch self.playState {
         case .playing:
-            WenampIcon.play.draw(in: glyphRect, color: WenampTokens.signalPhosphor)
+            WenampIcon.play.draw(in: glyphRect, color: WenampTokens.signalOLEDPhosphor)
         case .paused:
-            WenampIcon.pause.draw(in: glyphRect, color: WenampTokens.signalAmber)
+            WenampIcon.pause.draw(in: glyphRect, color: WenampTokens.signalOLEDAmber)
         case .stopped:
-            WenampIcon.stop.draw(in: glyphRect, color: WenampTokens.signalStandby)
+            WenampIcon.stop.draw(in: glyphRect, color: WenampTokens.signalOLEDStandby)
         }
 
         // Internal LCD dividers (vertical telemetry separator + horizontal track/format separator)
-        WenampTokens.edgeDivider.setFill()
+        WenampTokens.edgeOLEDDivider.setFill()
         NSRect(x: m.telemetryDividerX, y: m.lcdRect.minY + 2.0, width: px, height: m.lcdRect.height - 4.0).fill()
         NSRect(x: m.rightPaneX - 2.0, y: m.horizontalDividerY, width: max(0, m.rightPaneMaxX - m.rightPaneX + 2.0), height: px).fill()
 
@@ -470,12 +487,12 @@ final class LandscapeMainPlayerView: NSView {
             let valAttr = WenampTokens.attributed(
                 value,
                 font: WenampTokens.monoFont(size: 7.2, weight: .bold),
-                color: WenampTokens.signalPhosphor
+                color: WenampTokens.signalOLEDPhosphor
             )
             let unitAttr = WenampTokens.attributed(
                 unit,
                 font: WenampTokens.monoFont(size: 5.3, weight: .regular),
-                color: WenampTokens.textSecondary
+                color: WenampTokens.textOLEDSecondary
             )
             let vs = valAttr.size()
             let us = unitAttr.size()
@@ -492,7 +509,7 @@ final class LandscapeMainPlayerView: NSView {
         let chAttr = WenampTokens.attributed(
             self.channelText,
             font: WenampTokens.monoFont(size: 6.2, weight: .bold),
-            color: WenampTokens.signalPhosphor,
+            color: WenampTokens.signalOLEDPhosphor,
             tracking: 0.35
         )
         let chSz = chAttr.size()
@@ -507,7 +524,8 @@ final class LandscapeMainPlayerView: NSView {
             WenampChrome.drawSourceBadge(
                 self.sourceBadgeText,
                 in: NSRect(x: badgeX, y: m.horizontalDividerY + 4.0, width: badgeW, height: 10.0),
-                view: self
+                view: self,
+                onOLED: true
             )
         }
 
@@ -651,6 +669,8 @@ final class LandscapeShadeView: NSView {
             color: WenampTokens.signalPhosphor,
             alignment: .right
         ).draw(in: NSRect(x: timeX, y: 4.0, width: 32.0, height: 9.0))
+
+        WenampChrome.drawOLEDWell(in: self.spectrumView.frame.insetBy(dx: -1.5, dy: -1.0), view: self)
     }
 }
 
@@ -773,7 +793,35 @@ final class LandscapeEQDrawerController: NSObject {
         moreItem.submenu = moreSubmenu
         menu.addItem(moreItem)
 
+        let customPresets = self.coordinator.equalizerService.customPresets
+        if !customPresets.isEmpty {
+            menu.addItem(.separator())
+            let header = NSMenuItem(title: "Custom Presets", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            for custom in customPresets {
+                let item = NSMenuItem(title: custom.name, action: #selector(self.selectCustomPresetAction(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = custom.id.uuidString
+                menu.addItem(item)
+            }
+            let deleteMenuItem = NSMenuItem(title: "Delete Custom Preset", action: nil, keyEquivalent: "")
+            let deleteSub = NSMenu(title: "Delete Custom Preset")
+            for custom in customPresets {
+                let item = NSMenuItem(title: custom.name, action: #selector(self.deleteCustomPresetAction(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = custom.id.uuidString
+                deleteSub.addItem(item)
+            }
+            deleteMenuItem.submenu = deleteSub
+            menu.addItem(deleteMenuItem)
+        }
+
         menu.addItem(.separator())
+
+        let saveCustomItem = NSMenuItem(title: "Save Custom Preset...", action: #selector(self.saveCustomPresetAction), keyEquivalent: "")
+        saveCustomItem.target = self
+        menu.addItem(saveCustomItem)
 
         let importItem = NSMenuItem(title: "Import .eqf...", action: #selector(self.importEQFAction), keyEquivalent: "")
         importItem.target = self
@@ -803,6 +851,41 @@ final class LandscapeEQDrawerController: NSObject {
 
     @objc private func resetEQAction() {
         self.coordinator.equalizerService.reset()
+        self.refreshAll()
+    }
+
+    @objc private func saveCustomPresetAction() {
+        let alert = NSAlert()
+        alert.messageText = "Save Custom EQ Preset"
+        alert.informativeText = "Enter a name for the current 10-band EQ and preamp settings."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        input.placeholderString = "e.g. Late Night Bass"
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+
+        if alert.runModal() == .alertFirstButtonReturn {
+            self.coordinator.equalizerService.saveCustomPreset(name: input.stringValue)
+            self.refreshAll()
+        }
+    }
+
+    @objc private func selectCustomPresetAction(_ sender: NSMenuItem) {
+        guard let rawID = sender.representedObject as? String,
+              let uuid = UUID(uuidString: rawID),
+              let preset = self.coordinator.equalizerService.customPresets.first(where: { $0.id == uuid })
+        else { return }
+        self.coordinator.equalizerService.applyCustomPreset(preset)
+        self.refreshAll()
+    }
+
+    @objc private func deleteCustomPresetAction(_ sender: NSMenuItem) {
+        guard let rawID = sender.representedObject as? String,
+              let uuid = UUID(uuidString: rawID)
+        else { return }
+        self.coordinator.equalizerService.deleteCustomPreset(id: uuid)
         self.refreshAll()
     }
 

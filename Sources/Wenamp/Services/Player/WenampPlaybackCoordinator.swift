@@ -678,6 +678,50 @@ final class WenampPlaybackCoordinator {
         }
     }
 
+    func toggleDislike(song: Song) {
+        Task { @MainActor in
+            if SongLikeStatusManager.shared.status(for: song.videoId) == .dislike {
+                _ = await SongLikeStatusManager.shared.undislike(song)
+            } else {
+                _ = await SongLikeStatusManager.shared.dislike(song)
+            }
+            self.notifyStateUpdated()
+        }
+    }
+
+    func insertPlayNext(song: Song, isVideo: Bool = false) {
+        let track = WenampTrack(song: song, isVideo: isVideo)
+        if let currentIdx = self.currentTrackIndex, self.tracks.indices.contains(currentIdx) {
+            self.tracks.insert(track, at: currentIdx + 1)
+        } else {
+            self.tracks.append(track)
+        }
+        self.notifyQueueUpdated()
+    }
+
+    func insertPlayNext(localTrack: LocalTrack) {
+        let track = WenampTrack(localTrack: localTrack)
+        if let currentIdx = self.currentTrackIndex, self.tracks.indices.contains(currentIdx) {
+            self.tracks.insert(track, at: currentIdx + 1)
+        } else {
+            self.tracks.append(track)
+        }
+        self.notifyQueueUpdated()
+    }
+
+    func copyTrackLink(for song: Song) {
+        let urlString = "https://music.youtube.com/watch?v=\(song.videoId)"
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(urlString, forType: .string)
+    }
+
+    func copyLocalPath(for local: LocalTrack) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(local.url.path, forType: .string)
+    }
+
     func startRadio(for song: Song) {
         self.ensureWebViewHostAttached?()
         Task { @MainActor in

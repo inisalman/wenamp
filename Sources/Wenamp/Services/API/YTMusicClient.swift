@@ -1393,6 +1393,23 @@ final class YTMusicClient: YTMusicClientProtocol {
         self.cache.invalidateMutationCaches()
     }
 
+    func renamePlaylist(playlistId: String, title: String) async throws {
+        self.logger.info("Renaming playlist \(playlistId) to \(title)")
+
+        let cleanId = playlistId.hasPrefix("VL") ? String(playlistId.dropFirst(2)) : playlistId
+        let body: [String: Any] = [
+            "playlistId": cleanId,
+            "actions": [[
+                "action": "ACTION_SET_PLAYLIST_NAME",
+                "playlistName": title,
+            ]],
+        ]
+
+        _ = try await self.request("browse/edit_playlist", body: body)
+        self.logger.info("Successfully renamed playlist \(playlistId)")
+        self.cache.invalidateMutationCaches()
+    }
+
     func getAddToPlaylistOptions(videoId: String) async throws -> AddToPlaylistMenu {
         self.logger.info("Fetching add-to-playlist options for song \(videoId)")
 

@@ -5,6 +5,20 @@ import CoreGraphics
 import Foundation
 import Observation
 
+struct CustomEQPreset: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    var name: String
+    var preampDB: Float
+    var bandGainsDB: [Float]
+
+    init(id: UUID = UUID(), name: String, preampDB: Float, bandGainsDB: [Float]) {
+        self.id = id
+        self.name = name
+        self.preampDB = preampDB
+        self.bandGainsDB = bandGainsDB
+    }
+}
+
 @MainActor
 @Observable
 final class EqualizerService {
@@ -20,7 +34,10 @@ final class EqualizerService {
 
     private enum Keys {
         static let settings = "settings.equalizer"
+        static let customPresets = "settings.equalizer.customPresets"
     }
+
+    private(set) var customPresets: [CustomEQPreset] = []
 
     var settings: EQSettings {
         didSet {
@@ -96,6 +113,7 @@ final class EqualizerService {
         self.scanRetryInterval = scanRetryInterval
         self.defaults = defaults
         self.settings = Self.loadPersistedSettings(from: defaults)
+        self.customPresets = Self.loadCustomPresets(from: defaults)
         self.syncEngine()
         self.installDefaultOutputDeviceListener()
     }
@@ -155,6 +173,49 @@ final class EqualizerService {
         next.preset = .custom
         next.clampGains()
         self.settings = next
+    }
+
+    func saveCustomPreset(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let existingIdx = self.customPresets.firstIndex(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            self.customPresets[existingIdx].preampDB = self.settings.preampDB
+            self.customPresets[existingIdx].bandGainsDB = self.settings.bandGainsDB
+        } else {
+            self.customPresets.append(CustomEQPreset(
+                name: trimmed,
+                preampDB: self.settings.preampDB,
+                bandGainsDB: self.settings.bandGainsDB
+            ))
+        }
+        self.persistCustomPresets()
+    }
+
+    func applyCustomPreset(_ preset: CustomEQPreset) {
+        var next = self.settings
+        next.preampDB = preset.preampDB
+        next.bandGainsDB = preset.bandGainsDB
+        next.preset = .custom
+        next.clampGains()
+        self.settings = next
+    }
+
+    func deleteCustomPreset(id: UUID) {
+        self.customPresets.removeAll { $0.id == id }
+        self.persistCustomPresets()
+    }
+
+    private func persistCustomPresets() {
+        if let data = try? Self.encoder.encode(self.customPresets) {
+            self.defaults.set(data, forKey: Keys.customPresets)
+        }
+    }
+
+    private static func loadCustomPresets(from defaults: UserDefaults) -> [CustomEQPreset] {
+        guard let data = defaults.data(forKey: Keys.customPresets),
+              let decoded = try? Self.decoder.decode([CustomEQPreset].self, from: data)
+        else { return [] }
+        return decoded
     }
 
     func currentEQFPreset(name: String = "Wenamp Preset") -> EQFPreset {

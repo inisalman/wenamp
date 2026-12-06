@@ -2,33 +2,175 @@ import AppKit
 import Foundation
 import WinampSkinEngine
 
+extension Notification.Name {
+    static let wenampThemeDidChange = Notification.Name("com.inisalman.wenamp.themeDidChange")
+}
+
+enum WenampThemeMode: String, CaseIterable {
+    case dark
+    case light
+    case system
+
+    var displayName: String {
+        switch self {
+        case .dark: "Dark"
+        case .light: "Light"
+        case .system: "System"
+        }
+    }
+}
+
+enum WenampResolvedTheme: Equatable {
+    case dark
+    case light
+}
+
+@MainActor
+final class WenampThemeManager {
+    static let shared = WenampThemeManager()
+
+    private static let prefKey = "wenamp.ui.themeMode"
+
+    private(set) var mode: WenampThemeMode {
+        didSet {
+            UserDefaults.standard.set(self.mode.rawValue, forKey: Self.prefKey)
+        }
+    }
+
+    private var appearanceObservation: NSKeyValueObservation?
+
+    private init() {
+        if let raw = UserDefaults.standard.string(forKey: Self.prefKey),
+           let stored = WenampThemeMode(rawValue: raw)
+        {
+            self.mode = stored
+        } else {
+            self.mode = .dark
+        }
+        self.observeSystemAppearance()
+    }
+
+    var resolvedTheme: WenampResolvedTheme {
+        switch self.mode {
+        case .dark:
+            return .dark
+        case .light:
+            return .light
+        case .system:
+            let match = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+            return (match == .aqua) ? .light : .dark
+        }
+    }
+
+    var isLight: Bool {
+        self.resolvedTheme == .light
+    }
+
+    var nsAppearance: NSAppearance? {
+        NSAppearance(named: self.isLight ? .aqua : .darkAqua)
+    }
+
+    func setMode(_ newMode: WenampThemeMode) {
+        guard self.mode != newMode else { return }
+        self.mode = newMode
+        NotificationCenter.default.post(name: .wenampThemeDidChange, object: self)
+    }
+
+    func toggleDarkLight() {
+        self.setMode(self.isLight ? .dark : .light)
+    }
+
+    private func observeSystemAppearance() {
+        self.appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.mode == .system else { return }
+                NotificationCenter.default.post(name: .wenampThemeDidChange, object: self)
+            }
+        }
+    }
+}
+
 /// Machine-readable tokens translated directly from `docs/design/tokens.json`
-/// and `docs/design/DESIGN_SPEC.md` ("Wenamp Neo-Retro").
+/// and `docs/design/DESIGN_SPEC.md` ("Wenamp Neo-Retro"), plus Brushed Silver Light theme.
 @MainActor
 enum WenampTokens {
-    // MARK: - Colors (sRGB)
+    // MARK: - Dynamic Theme Palette (Obsidian Dark & Brushed Silver Light)
 
-    static let edgeDivider = NSColor.wenampHex(0x272E38)
-    static let edgeFocus = NSColor.wenampHex(0xDDE3EC)
-    static let edgeHighlight = NSColor.wenampHex(0x3D4657)
-    static let edgeShadow = NSColor.wenampHex(0x0C0E13)
-    static let edgeThumb = NSColor.wenampHex(0x596575)
+    private static let darkEdgeDivider = NSColor.wenampHex(0x272E38)
+    private static let darkEdgeFocus = NSColor.wenampHex(0xDDE3EC)
+    private static let darkEdgeHighlight = NSColor.wenampHex(0x3D4657)
+    private static let darkEdgeShadow = NSColor.wenampHex(0x0C0E13)
+    private static let darkEdgeThumb = NSColor.wenampHex(0x596575)
+    private static let darkSignalAmber = NSColor.wenampHex(0xF5A623)
+    private static let darkSignalPhosphor = NSColor.wenampHex(0x34E878)
+    private static let darkSignalRed = NSColor.wenampHex(0xFF4D4D)
+    private static let darkSignalStandby = NSColor.wenampHex(0x344137)
+    private static let darkSurfaceChassis = NSColor.wenampHex(0x1E222A)
+    private static let darkSurfaceControlWell = NSColor.wenampHex(0x15181E)
+    private static let darkSurfaceHover = NSColor.wenampHex(0x303846)
+    private static let darkSurfaceLCD = NSColor.wenampHex(0x0A0D10)
+    private static let darkSurfaceRaised = NSColor.wenampHex(0x2A303B)
+    private static let darkSurfaceSelected = NSColor.wenampHex(0x263B59)
+    private static let darkSurfaceWorkbench = NSColor.wenampHex(0x11151A)
+    private static let darkTextPrimary = NSColor.wenampHex(0xDDE3EC)
+    private static let darkTextSecondary = NSColor.wenampHex(0x8B96A8)
 
-    static let signalAmber = NSColor.wenampHex(0xF5A623)
-    static let signalPhosphor = NSColor.wenampHex(0x34E878)
-    static let signalRed = NSColor.wenampHex(0xFF4D4D)
-    static let signalStandby = NSColor.wenampHex(0x344137)
+    private static let lightEdgeDivider = NSColor.wenampHex(0xB8C2CF)
+    private static let lightEdgeFocus = NSColor.wenampHex(0x1E4F9A)
+    private static let lightEdgeHighlight = NSColor.wenampHex(0xFFFFFF)
+    private static let lightEdgeShadow = NSColor.wenampHex(0x96A2B3)
+    private static let lightEdgeThumb = NSColor.wenampHex(0x8B97A8)
+    private static let lightSignalAmber = NSColor.wenampHex(0xC97A00)
+    private static let lightSignalPhosphor = NSColor.wenampHex(0x0B8A3E)
+    private static let lightSignalRed = NSColor.wenampHex(0xD93025)
+    private static let lightSignalStandby = NSColor.wenampHex(0x9AA6B6)
+    private static let lightSurfaceChassis = NSColor.wenampHex(0xDCE1E8)
+    private static let lightSurfaceControlWell = NSColor.wenampHex(0xCDD4DF)
+    private static let lightSurfaceHover = NSColor.wenampHex(0xF6F8FB)
+    private static let lightSurfaceLCD = NSColor.wenampHex(0xF7F9FC)
+    private static let lightSurfaceRaised = NSColor.wenampHex(0xECF0F5)
+    private static let lightSurfaceSelected = NSColor.wenampHex(0xC8DCF7)
+    private static let lightSurfaceWorkbench = NSColor.wenampHex(0xC2CAD6)
+    private static let lightTextPrimary = NSColor.wenampHex(0x161B24)
+    private static let lightTextSecondary = NSColor.wenampHex(0x4E5A6E)
 
-    static let surfaceChassis = NSColor.wenampHex(0x1E222A)
-    static let surfaceControlWell = NSColor.wenampHex(0x15181E)
-    static let surfaceHover = NSColor.wenampHex(0x303846)
-    static let surfaceLCD = NSColor.wenampHex(0x0A0D10)
-    static let surfaceRaised = NSColor.wenampHex(0x2A303B)
-    static let surfaceSelected = NSColor.wenampHex(0x263B59)
-    static let surfaceWorkbench = NSColor.wenampHex(0x11151A)
+    private static var isLight: Bool { WenampThemeManager.shared.isLight }
 
-    static let textPrimary = NSColor.wenampHex(0xDDE3EC)
-    static let textSecondary = NSColor.wenampHex(0x8B96A8)
+    // MARK: - Adaptive UI Colors (sRGB)
+
+    static var edgeDivider: NSColor { self.isLight ? self.lightEdgeDivider : self.darkEdgeDivider }
+    static var edgeFocus: NSColor { self.isLight ? self.lightEdgeFocus : self.darkEdgeFocus }
+    static var edgeHighlight: NSColor { self.isLight ? self.lightEdgeHighlight : self.darkEdgeHighlight }
+    static var edgeShadow: NSColor { self.isLight ? self.lightEdgeShadow : self.darkEdgeShadow }
+    static var edgeThumb: NSColor { self.isLight ? self.lightEdgeThumb : self.darkEdgeThumb }
+
+    static var signalAmber: NSColor { self.isLight ? self.lightSignalAmber : self.darkSignalAmber }
+    static var signalPhosphor: NSColor { self.isLight ? self.lightSignalPhosphor : self.darkSignalPhosphor }
+    static var signalRed: NSColor { self.isLight ? self.lightSignalRed : self.darkSignalRed }
+    static var signalStandby: NSColor { self.isLight ? self.lightSignalStandby : self.darkSignalStandby }
+
+    static var surfaceChassis: NSColor { self.isLight ? self.lightSurfaceChassis : self.darkSurfaceChassis }
+    static var surfaceControlWell: NSColor { self.isLight ? self.lightSurfaceControlWell : self.darkSurfaceControlWell }
+    static var surfaceHover: NSColor { self.isLight ? self.lightSurfaceHover : self.darkSurfaceHover }
+    static var surfaceLCD: NSColor { self.isLight ? self.lightSurfaceLCD : self.darkSurfaceLCD }
+    static var surfaceRaised: NSColor { self.isLight ? self.lightSurfaceRaised : self.darkSurfaceRaised }
+    static var surfaceSelected: NSColor { self.isLight ? self.lightSurfaceSelected : self.darkSurfaceSelected }
+    static var surfaceWorkbench: NSColor { self.isLight ? self.lightSurfaceWorkbench : self.darkSurfaceWorkbench }
+
+    static var textPrimary: NSColor { self.isLight ? self.lightTextPrimary : self.darkTextPrimary }
+    static var textSecondary: NSColor { self.isLight ? self.lightTextSecondary : self.darkTextSecondary }
+
+    // MARK: - Instrument LCD Tokens (Dark OLED in Dark theme, Crisp Reflective Silver-Glass LCD in Light theme)
+
+    static var surfaceOLED: NSColor { self.isLight ? NSColor.wenampHex(0xEBF1F4) : self.darkSurfaceLCD }
+    static var surfaceOLEDWell: NSColor { self.isLight ? NSColor.wenampHex(0xD3DCE4) : NSColor.wenampHex(0x1B212A) }
+    static var edgeOLEDDivider: NSColor { self.isLight ? NSColor.wenampHex(0xC1CCD6) : self.darkEdgeDivider }
+    static var edgeOLEDHighlight: NSColor { self.isLight ? self.lightEdgeHighlight : self.darkEdgeHighlight }
+    static var signalOLEDPhosphor: NSColor { self.isLight ? self.lightSignalPhosphor : self.darkSignalPhosphor }
+    static var signalOLEDAmber: NSColor { self.isLight ? self.lightSignalAmber : self.darkSignalAmber }
+    static var signalOLEDRed: NSColor { self.isLight ? self.lightSignalRed : self.darkSignalRed }
+    static var signalOLEDStandby: NSColor { self.isLight ? NSColor.wenampHex(0xCBD7D3) : self.darkSignalStandby }
+    static var textOLEDSecondary: NSColor { self.isLight ? self.lightTextSecondary : self.darkTextSecondary }
 
     // MARK: - Geometry Constants (1x Logical pt)
 
@@ -179,6 +321,10 @@ enum WenampChrome {
         self.drawRecessedBox(in: rect, view: view, fill: WenampTokens.surfaceLCD, radius: WenampTokens.cornerRadius)
     }
 
+    static func drawOLEDWell(in rect: NSRect, view: NSView) {
+        self.drawRecessedBox(in: rect, view: view, fill: WenampTokens.surfaceOLED, radius: WenampTokens.cornerRadius)
+    }
+
     static func drawFocusRing(around rect: NSRect) {
         let ringRect = rect.insetBy(dx: -WenampTokens.focusOffset, dy: -WenampTokens.focusOffset)
         let path = NSBezierPath(
@@ -231,20 +377,33 @@ enum WenampChrome {
         }
     }
 
-    static func drawSourceBadge(_ text: String, in rect: NSRect, view: NSView, isSelectedRow: Bool = false) {
+    static func drawSourceBadge(_ text: String, in rect: NSRect, view: NSView, isSelectedRow: Bool = false, onOLED: Bool = false) {
         let px = self.hairlineWidth(in: view)
         let path = NSBezierPath(roundedRect: rect, xRadius: 1.0, yRadius: 1.0)
-        if !isSelectedRow {
-            WenampTokens.surfaceControlWell.setFill()
+        if onOLED {
+            WenampTokens.surfaceOLEDWell.setFill()
             path.fill()
-            WenampTokens.edgeHighlight.setStroke()
+            WenampTokens.edgeOLEDHighlight.setStroke()
             path.lineWidth = px
             path.stroke()
+        } else if !isSelectedRow {
+            WenampTokens.surfaceControlWell.setFill()
+            path.fill()
+            WenampTokens.edgeDivider.setStroke()
+            path.lineWidth = px
+            path.stroke()
+        }
+        let fg: NSColor = if onOLED {
+            WenampTokens.textOLEDSecondary
+        } else if isSelectedRow {
+            WenampTokens.textPrimary
+        } else {
+            WenampTokens.textSecondary
         }
         let attr = WenampTokens.attributed(
             text,
             font: WenampTokens.monoFont(size: 5.0, weight: .semibold),
-            color: isSelectedRow ? WenampTokens.textPrimary : WenampTokens.textSecondary,
+            color: fg,
             tracking: 0.2,
             alignment: .center
         )
