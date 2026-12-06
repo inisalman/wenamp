@@ -2,6 +2,18 @@ import AppKit
 import Foundation
 import WinampSkinEngine
 
+enum WenampLayoutMode: String, CaseIterable {
+    case landscape
+    case compactDeck
+
+    var displayName: String {
+        switch self {
+        case .landscape: "Landscape Workstation"
+        case .compactDeck: "Compact Deck (Player Only)"
+        }
+    }
+}
+
 enum WenampScaleMode: String, CaseIterable {
     case compact
     case normal
@@ -44,6 +56,7 @@ final class WenampUnifiedWindow: WenampBorderlessWindow, NSWindowDelegate {
     /// EQ starts collapsed on launch so the lower frame focuses on the song list.
     var showEQ: Bool = false
     var scaleMode: WenampScaleMode = .normal
+    var layoutMode: WenampLayoutMode = .landscape
 
     private var expandedLogicalSize: NSSize = WenampTokens.landscapeDefaultSize
     private var isProgrammaticResize = false
@@ -110,6 +123,9 @@ final class WenampUnifiedWindow: WenampBorderlessWindow, NSWindowDelegate {
         let targetLogicalH: CGFloat
         if self.playerController.isShaded {
             targetLogicalH = self.playerController.logicalHeight
+        } else if self.layoutMode == .compactDeck {
+            let eqExtra: CGFloat = self.showEQ ? WenampTokens.landscapeEQDrawerHeight : 0
+            targetLogicalH = WenampTokens.landscapePlayerHeight + eqExtra
         } else {
             let eqExtra: CGFloat = self.showEQ ? WenampTokens.landscapeEQDrawerHeight : 0
             let desiredH = self.expandedLogicalSize.height + eqExtra
@@ -142,11 +158,16 @@ final class WenampUnifiedWindow: WenampBorderlessWindow, NSWindowDelegate {
             targetOrigin = NSPoint(x: x.rounded(), y: y.rounded())
         }
 
+        let minLogicalH: CGFloat = if self.playerController.isShaded {
+            self.playerController.logicalHeight
+        } else if self.layoutMode == .compactDeck {
+            WenampTokens.landscapePlayerHeight + (self.showEQ ? WenampTokens.landscapeEQDrawerHeight : 0)
+        } else {
+            WenampTokens.landscapeMinSize.height
+        }
         self.minSize = NSSize(
             width: (WenampTokens.landscapeMinSize.width * scale).rounded(),
-            height: self.playerController.isShaded
-                ? (self.playerController.logicalHeight * scale).rounded()
-                : (WenampTokens.landscapeMinSize.height * scale).rounded()
+            height: (minLogicalH * scale).rounded()
         )
 
         self.isProgrammaticResize = true
@@ -161,10 +182,11 @@ final class WenampUnifiedWindow: WenampBorderlessWindow, NSWindowDelegate {
 
     func syncPlayerToggleLEDs() {
         let mode = self.workspaceController.paneMode
+        let isExpanded = (self.layoutMode == .landscape)
         self.playerController.updateToggleStates(
             isEQOpen: self.showEQ,
-            isQueueActive: mode == .queue,
-            isLibraryActive: mode != .queue,
+            isQueueActive: isExpanded && mode == .queue,
+            isLibraryActive: isExpanded && mode != .queue,
             isAlwaysOnTop: self.level == .floating,
             isLargeScale: self.scaleMode == .large
         )
@@ -212,6 +234,11 @@ final class WenampUnifiedWindow: WenampBorderlessWindow, NSWindowDelegate {
             self.eqDrawerController.drawerView.isHidden = true
         }
 
+        if self.layoutMode == .compactDeck {
+            self.workspaceController.frameView.isHidden = true
+            return
+        }
+
         let libraryH = max(140.0, h - y)
         self.workspaceController.frameView.isHidden = false
         self.workspaceController.frameView.frame = NSRect(x: 0, y: y, width: w, height: libraryH)
@@ -226,13 +253,17 @@ final class WenampUnifiedWindow: WenampBorderlessWindow, NSWindowDelegate {
         let scale = self.effectiveScale
         let pixelSize = self.frame.size
         let logicalW = max(WenampTokens.landscapeMinSize.width, (pixelSize.width / scale).rounded())
-        let logicalH = max(
-            self.playerController.isShaded ? 16.0 : WenampTokens.landscapeMinSize.height,
-            (pixelSize.height / scale).rounded()
-        )
+        let logicalH: CGFloat
+        if self.playerController.isShaded {
+            logicalH = 16.0
+        } else if self.layoutMode == .compactDeck {
+            logicalH = WenampTokens.landscapePlayerHeight + (self.showEQ ? WenampTokens.landscapeEQDrawerHeight : 0)
+        } else {
+            logicalH = max(WenampTokens.landscapeMinSize.height, (pixelSize.height / scale).rounded())
+        }
         let logicalSize = NSSize(width: logicalW, height: logicalH)
 
-        if !self.playerController.isShaded {
+        if !self.playerController.isShaded, self.layoutMode == .landscape {
             let eqExtra: CGFloat = self.showEQ ? WenampTokens.landscapeEQDrawerHeight : 0
             self.expandedLogicalSize = NSSize(
                 width: logicalW,

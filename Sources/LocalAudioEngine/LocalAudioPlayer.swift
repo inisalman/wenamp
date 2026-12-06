@@ -33,6 +33,10 @@ public final class LocalAudioPlayer {
     private var playbackGeneration: UInt64 = 0
     private var tapInstalled = false
     private var progressTimer: Timer?
+    private var configChangeObserver: NSObjectProtocol?
+    private var lastEQEnabled = false
+    private var lastEQPreampDB: Float = 0
+    private var lastEQBandGains: [Float] = Array(repeating: 0, count: 10)
 
     private var volume: Float = 0.8
     private var balance: Float = 0
@@ -57,14 +61,79 @@ public final class LocalAudioPlayer {
             band.bypass = false
         }
         self.eqNode.bypass = true
+        self.installConfigurationChangeObserver()
     }
 
     isolated deinit {
+        if let observer = self.configChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         self.progressTimer?.invalidate()
         if self.tapInstalled {
             self.engine.mainMixerNode.removeTap(onBus: 0)
         }
         self.engine.stop()
+    }
+
+    private func installConfigurationChangeObserver() {
+        self.configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: self.engine,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleAudioConfigurationChange()
+            }
+        }
+    }
+
+    /// Safely recovers local playback when macOS switches audio output devices
+    /// (e.g. AirPods connect/disconnect, Bluetooth, HDMI, USB DAC).
+    public func handleAudioConfigurationChange() {
+        let wasPlaying = self.isPlaying
+        let wasPaused = self.isPaused
+        if wasPlaying {
+            self.captureCurrentPosition()
+        }
+        let savedTime = self.currentTime
+
+        self.playbackGeneration &+= 1
+        self.stopProgressTimer()
+        if self.tapInstalled {
+            self.engine.mainMixerNode.removeTap(onBus: 0)
+            self.tapInstalled = false
+        }
+        self.playerNode.stop()
+        self.engine.stop()
+
+        self.engine.connect(self.playerNode, to: self.eqNode, format: nil)
+        self.engine.connect(self.eqNode, to: self.engine.mainMixerNode, format: nil)
+        self.engine.mainMixerNode.outputVolume = self.volume
+        self.playerNode.pan = self.balance
+        self.applyEQ(isEnabled: self.lastEQEnabled, preampDB: self.lastEQPreampDB, bandGainsDB: self.lastEQBandGains)
+
+        guard self.audioFile != nil, (wasPlaying || wasPaused) else {
+            self.isPlaying = false
+            return
+        }
+
+        let targetFrame = self.segmentStartFrame + AVAudioFramePosition(min(max(0, savedTime), self.duration) * self.sampleRate)
+        self.seekFrameOffset = min(max(self.segmentStartFrame, targetFrame), self.segmentEndFrame)
+        self.currentTime = min(max(0, savedTime), self.duration)
+
+        if wasPlaying {
+            do {
+                try self.engine.start()
+                self.installVisualizerTapIfNeeded()
+                self.scheduleFromCurrentSeekAndPlay()
+            } catch {
+                self.isPlaying = false
+                self.isPaused = true
+            }
+        } else {
+            self.isPlaying = false
+            self.isPaused = true
+        }
     }
 
     public func play(_ track: LocalTrack) throws {
@@ -163,6 +232,9 @@ public final class LocalAudioPlayer {
     }
 
     public func applyEQ(isEnabled: Bool, preampDB: Float, bandGainsDB: [Float]) {
+        self.lastEQEnabled = isEnabled
+        self.lastEQPreampDB = preampDB
+        self.lastEQBandGains = bandGainsDB
         self.eqNode.bypass = !isEnabled
         self.eqNode.globalGain = min(12, max(-12, preampDB))
         for i in 0 ..< min(10, bandGainsDB.count) {

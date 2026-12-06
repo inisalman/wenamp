@@ -332,8 +332,8 @@ final class NowPlayingManager {
         withObservationTracking {
             _ = self.settings.mediaControlStyle
             _ = self.settings.playbackAudioQuality
-        } onChange: {
-            Task { @MainActor [weak self] in
+        } onChange: { [weak self] in
+            Task { @MainActor in
                 self?.syncMediaControlSetting()
                 self?.syncPlaybackAudioQualitySetting()
                 self?.observeSettingsChanges()

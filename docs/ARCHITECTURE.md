@@ -1,6 +1,6 @@
 # Wenamp — Technical Architecture Blueprint
 
-Dokumen ini menjabarkan arsitektur teknis **Wenamp** secara mendalam: pemetaan modul SwiftPM, integrasi backend `sozercan/kaset` dengan UI engine `wishval/wamp`, pipeline Audio DSP real-time, serta sistem windowing & skinning `.wsz`.
+Dokumen ini menjabarkan arsitektur teknis **Wenamp** secara aktual: diagram sistem, pemetaan 5 target SwiftPM, pipeline Audio DSP real-time (Core Audio Process Tap + `AVAudioEngine`), sistem tema Neo-Retro & `.wsz` skinning, serta kontrak koordinasi playback terpadu.
 
 ---
 
@@ -8,270 +8,233 @@ Dokumen ini menjabarkan arsitektur teknis **Wenamp** secara mendalam: pemetaan m
 
 ```mermaid
 flowchart TD
-    subgraph UI["Presentation Layer (AppKit + SwiftUI Hybrid)"]
-        WC["WinampWindowCoordinator (Docking, Shade, 2x Scale)"]
-        MW["WinampMainWindow (275x116 / 275x14)"]
-        EQW["WinampEqualizerWindow (10-Band + Preamp + Spline)"]
-        PLW["WinampPlaylistWindow (Tiled Resize + Jump J)"]
-        MLW["WinampMediaLibraryWindow (gen.bmp + YTMusic Browse/Search)"]
-        LYW["WinampLyricsWindow (gen.bmp + Synced Lyrics)"]
-        VDW["WinampVideoWindow (gen.bmp + MV / PiP)"]
-        MOD["Optional: Kaset Modern SwiftUI Mode"]
+    subgraph UI["Presentation Layer (Native AppKit)"]
+        WC["WenampWindowCoordinator (Hotkeys, Menu Bar, Layout, Modals)"]
+        UW["WenampUnifiedWindow (Landscape Workstation / Compact Deck / Shade)"]
+        MP["LandscapePlayerController (Main Player Deck + 19-Band Vis)"]
+        EQD["LandscapeEQDrawerController (10-Band EQ + Spline + Presets/.eqf)"]
+        WS["LandscapeWorkspaceController (Catalog / Queue / Synced Lyrics / Video)"]
+        PIP["WenampVideoPiPWindow (Floating Resizable PiP)"]
+        PREF["WenampPreferencesWindow (Theme, Scale, Layout, Audio, Accounts, Last.fm)"]
+        MOD["Modals: JumpToFileWindow, SkinSwitcherWindow, WenampAboutWindow"]
     end
 
-    subgraph SKIN["Skinning Engine (Ported from wishval/wamp)"]
+    subgraph THEME["Theme & Skinning Layer"]
+        TM["WenampThemeManager (Dark / Light / System + Tokens)"]
         SM["SkinManager (.wsz Loader via ZIPFoundation)"]
-        SP["SkinProvider (Sprites, BitmapFont, viscolor, pledit, region, gen)"]
+        SP["SkinProvider (Sprites, BitmapFont, viscolor, pledit, region)"]
     end
 
-    subgraph BRIDGE["State & Coordination Layer"]
-        BR["WinampPlayerBridge (Observable / Combine Adapter)"]
-        PC["PlaybackCoordinator (Unified Queue + Backend Switcher)"]
+    subgraph COORD["Unified State & Automation Layer"]
+        PC["WenampPlaybackCoordinator (Unified Queue + Backend Switcher)"]
         NP["NowPlayingManager (Media Keys + Control Center)"]
+        SCR["ScrobblingCoordinator + LastFMService"]
+        AUTO["ScriptCommands (Wenamp.sdef) & URLHandler (wenamp://)"]
     end
 
     subgraph BACKENDS["Playback & API Backends"]
-        YTAPI["YTMusicClient & YouTubeClient (InnerTube + AuthService)"]
-        YTP["YouTubePlaybackBackend (SingletonPlayerWebView)"]
-        LOC["LocalAudioPlaybackBackend (AVAudioEngine + CUE Parser)"]
+        YTAPI["YTMusicClient & YouTubeClient (InnerTube + AuthService + AccountService)"]
+        YTP["PlayerService + SingletonPlayerWebView (WKWebView)"]
+        LOC["LocalAudioPlayer (AVAudioEngine + CUE/FLAC/M3U + Device Hot-Swap)"]
+        LYR["SyncedLyricsService (YTMusic + LRCLib)"]
     end
 
-    subgraph DSP["AudioDSP Subsystem (Upgraded Kaset Audio Engine)"]
-        TAP["Core Audio Process Tap (WebKit GPU Subprocess)"]
-        EQDSP["10-Band RBJ Biquad + Preamp + Stereo Balance + Limiter"]
-        RING["Lock-Free SPSC PCM Ring Buffer"]
-        FFT["SpectrumAnalyzerEngine (Accelerate vDSP FFT -> 32-bin + Oscilloscope)"]
+    subgraph DSP["AudioDSP Subsystem"]
+        TAP["EqualizerAudioEngine (Core Audio Process Tap -> WebKit GPU)"]
+        EQDSP["10-Band RBJ Biquad + Preamp + Stereo Balance + Soft Limiter"]
+        RING["AudioRingBuffer (Lock-Free SPSC PCM Ring Buffer)"]
+        FFT["SpectrumAnalyzerEngine (Accelerate vDSP FFT -> 19-Bar + Scope)"]
     end
 
-    UI --> WC
-    SM --> SP
-    SP --> UI
-    UI <--> BR
-    BR <--> PC
+    WC --> UW
+    UW --> MP
+    UW --> EQD
+    UW --> WS
+    WC --> PIP
+    WC --> PREF
+    WC --> MOD
+    TM --> UI
+    SM --> SP --> UI
+    UI <--> PC
+    AUTO --> PC
     PC --> NP
-    MLW <--> YTAPI
-    LYW <--> YTAPI
+    PC --> LYR
+    WS <--> YTAPI
+    YTP --> SCR
     PC --> YTP
     PC --> LOC
-    YTP --> TAP
-    TAP --> EQDSP
+    YTP --> TAP --> EQDSP
     LOC --> EQDSP
-    EQDSP --> RING
-    RING --> FFT
-    FFT --> MW
-    EQW <--> EQDSP
+    EQDSP --> RING --> FFT --> MP
+    EQD <--> EQDSP
 ```
 
 ---
 
 ## 2. Struktur Modul SwiftPM (`Package.swift`)
 
-Proyek dipecah menjadi beberapa target SwiftPM agar boundaries antar-layer jelas, build inkremental cepat, dan setiap subsistem mudah diuji lewat `swift test`:
+Proyek dipecah menjadi **5 target SwiftPM** agar batas tanggung jawab jelas, kompilasi inkremental cepat, dan setiap subsistem murni teruji lewat `swift test`:
 
 ```text
 wenamp/
-├── Package.swift
-├── LICENSE
-├── THIRD_PARTY_NOTICES.md
+├── Package.swift                  # 5 targets + ZIPFoundation dependency
+├── Info.plist                     # wenamp:// URL scheme, Wenamp.sdef, CFBundleDocumentTypes
+├── Wenamp.entitlements            # Core Audio tap & network entitlements
+├── version.env                    # MARKETING_VERSION & BUILD_NUMBER
+├── LICENSE                        # MIT License
+├── THIRD_PARTY_NOTICES.md         # MIT attributions (Kaset, Wamp, ZIPFoundation)
 ├── docs/
-│   ├── PLAN.md
-│   └── ARCHITECTURE.md
+│   ├── PLAN.md                    # Master roadmap & completed feature matrix
+│   ├── ARCHITECTURE.md            # Technical architecture blueprint (dokumen ini)
+│   └── design/
+│       ├── DESIGN_SPEC.md         # Neo-Retro visual specification
+│       ├── tokens.json            # Color, typography & geometry tokens
+│       └── assets/                # Brand logo & icon sources
 ├── scripts/
-│   ├── bundle-app.sh              # Build SwiftPM -> Wenamp.app bundle
-│   └── create-dmg.sh              # Packaging distribusi .dmg
-├── Resources/
-│   └── DefaultSkin/               # Built-in classic retro skin assets
+│   ├── bundle-app.sh              # SwiftPM build -> signed .build/app/Wenamp.app
+│   └── create-dmg.sh              # Release build -> verified dist/Wenamp-0.1.0.dmg
 ├── Sources/
-│   ├── YouTubeAskCore/            # [From Kaset] Wire decoding, InnerTube request builders
-│   ├── KasetCore/                 # [From Kaset] Models, YTMusicClient, YouTubeClient,
-│   │                              #   AuthService, WebKit cookies, SingletonPlayerWebView,
-│   │                              #   LibraryService, LyricsService, NowPlayingManager
-│   ├── AudioDSP/                  # [Hybrid] Core Audio Process Tap (Kaset) +
-│   │                              #   10-band RBJ Biquad + Preamp + Balance +
-│   │                              #   Lock-Free RingBuffer + vDSP FFT + .eqf Parser
-│   ├── LocalAudioEngine/          # [From Wamp] AVAudioEngine local playback,
-│   │                              #   CUE/FLAC virtual track splitter, M3U/PLS parser
-│   ├── WinampSkinEngine/          # [From Wamp] .wsz ZIP loader, case-insensitive lookup,
-│   │                              #   sprite slicer, text.bmp renderer, region.txt parser,
-│   │                              #   viscolor.txt, pledit.txt, gen.bmp chrome builder
-│   ├── WinampUI/                  # [Hybrid AppKit] WinampWindowCoordinator,
-│   │                              #   Main/EQ/Playlist/MediaLibrary/Lyrics/Video windows,
-│   │                              #   Magnetic Docking, Shade, 2x Nearest-Neighbor scaling,
-│   │                              #   VisualizerView (60fps), JumpToFile panel
-│   └── WenampApp/                 # Entry point, AppDelegate, MenuBarController,
-│                                  #   Preferences, WinampPlayerBridge, Mode Switcher
+│   ├── AudioDSP/                  # Lock-free AudioRingBuffer, vDSP SpectrumAnalyzerEngine,
+│   │                              #   Winamp v1.1 binary EQFParser
+│   ├── LocalAudioEngine/          # LocalAudioPlayer (AVAudioEngine + device hot-swap),
+│   │                              #   CueSheetParser, FlacCueExtractor, M3UParser, LocalTrackLoader
+│   ├── WinampSkinEngine/          # SkinManager, SkinParser (.wsz via ZIPFoundation),
+│   │                              #   SpriteCatalog, TextSpriteRenderer, RegionParser,
+│   │                              #   ViscolorsParser, PlaylistStyleParser, WindowDockingGeometry
+│   ├── YouTubeAskCore/            # InnerTube wire decoding, request profiles & sanitizers
+│   └── Wenamp/                    # Main executable target:
+│       ├── App/                   #   WenampApp.swift, WenampLoginWindowController.swift
+│       ├── Models/                #   Song, Album, Artist, Playlist, Podcast, EQSettings, etc.
+│       ├── Resources/             #   AppIcon.icns, Brand/, Wenamp.sdef, localizations
+│       ├── Services/              #   API/, Audio/ (EqualizerService, Core Audio Tap), Auth/,
+│       │                          #   Library/, Lyrics/, Player/ (PlayerService, NowPlayingManager,
+│       │                          #   WenampPlaybackCoordinator), Scripting/, Scrobbling/, WebKit/,
+│       │                          #   URLHandler, SettingsManager
+│       ├── UI/
+│       │   ├── Components/        #   WenampHardwareButton, WenampLCDWidgets, WenampSliders, WenampTitleBarView
+│       │   ├── Coordinator/       #   WenampWindowCoordinator (hotkeys, menus, modals, state sync)
+│       │   ├── Theme/             #   WenampTokens (Dark & Light palettes), WenampIcons
+│       │   └── Windows/           #   WenampUnifiedWindow, WenampLandscapePlayerViews,
+│       │                          #   WenampLandscapeLibraryView, WenampVideoWindow (Pane + PiP),
+│       │                          #   WenampPreferencesWindow, JumpToFileWindow, SkinSwitcherWindow,
+│       │                          #   WenampBorderlessWindow
+│       ├── Utilities/             #   PackageResourceLookup, DiagnosticsLogger, ImageCache, etc.
+│       └── ViewModels/            #   Domain ViewModels (Home, Explore, Search, Library, etc.)
 └── Tests/
-    ├── AudioDSPTests/             # Biquad math, .eqf parser, ring buffer concurrency
-    ├── WinampSkinEngineTests/     # .wsz loading, malformed region.txt, fallback sprites
-    ├── LocalAudioEngineTests/     # CUE sheet & M3U/PLS parsing
-    └── WinampUITests/             # Docking snap math, tiled resize grid, queue bridge
+    ├── AudioDSPTests/             # 4 tests: .eqf round-trip/validation, 1kHz FFT bin, ring buffer
+    ├── LocalAudioEngineTests/     # 6 tests: CUE/FLAC/M3U/PLS parsers, audio config-change recovery
+    ├── WinampSkinEngineTests/     # 8 tests: .wsz archive, viscolor, pledit, region.txt, docking math
+    └── YouTubeAskCoreTests/       # 60 tests: wire decoder, parser, sanitizer, profiles, fixtures
 ```
 
 ---
 
-## 3. Arsitektur Audio DSP & Real-Time Visualizer (Kunci Utama)
+## 3. Arsitektur Audio DSP & Real-Time Visualizer
 
-Tantangan klasik menggabungkan YouTube Music dengan tampilan Winamp adalah bagaimana mendapatkan **Equalizer 10-band yang benar-benar bekerja** dan **Spectrum Analyzer real-time** tanpa terbentur DRM atau CORS di dalam `WKWebView`.
-
-### Solusi: Memanfaatkan & Meningkatkan `EqualizerAudioEngine` Kaset
-Kaset sudah memiliki implementasi **Core Audio Process Tap** yang menyadap audio output dari proses WebKit GPU (`com.apple.WebKit.GPU`) menggunakan Aggregate Audio Device dan `AudioDeviceIOProc`.
+Untuk menghadirkan **Equalizer 10-band yang bekerja nyata** dan **Spectrum Analyzer 60fps** pada audio YouTube Music tanpa kendala DRM/CORS Web Audio di dalam `WKWebView`, Wenamp menggabungkan dua jalur input ke DSP dan visualizer yang seragam:
 
 ```mermaid
 flowchart LR
     subgraph Sources["Audio Sources"]
         WK["WKWebView (YouTube Music / YouTube)"]
-        AV["AVAudioEngine (Local MP3/FLAC/WAV)"]
+        AV["AVAudioEngine (Local FLAC/MP3/WAV/CUE)"]
     end
 
-    subgraph TapLayer["Capture Layer"]
+    subgraph TapLayer["Capture & DSP Layer"]
         PROC["CATapDescription (WebKit GPU Subprocess Tap)"]
         AGG["Aggregate Device + AudioDeviceIOProc"]
+        AVEQ["AVAudioUnitEQ (10-Band + Preamp + Pan)"]
     end
 
-    subgraph RT["Real-Time Audio Thread (Zero Alloc / No Locks)"]
+    subgraph RT["Real-Time Audio Thread (Zero Alloc / Lock-Free)"]
         PRE["Preamp Gain (-12dB..+12dB)"]
         EQ["10x RBJ Biquad Filters (60Hz..16kHz, TDF-II)"]
         BAL["Stereo Balance / Pan (-1.0..+1.0)"]
         LIM["Soft Limiter (Anti-Clipping)"]
-        RB["Atomic SPSC Ring Buffer (Stereo Float32)"]
+        RB["AudioRingBuffer (Lock-Free SPSC Float32)"]
     end
 
-    subgraph MainUI["DisplayLink Thread (60 FPS)"]
-        WIN["Hann Window + vDSP_fft_zrip"]
-        LOG["Log-Scale 19/32-Bin Mapping + Peak Decay"]
-        OSC["Oscilloscope Downsampler"]
-        VIS["VisualizerView (viscolor.txt Palette)"]
+    subgraph MainUI["Main Thread Display Timer (60 FPS)"]
+        WIN["Hann Window + vDSP_fft_zrip (1024-pt)"]
+        LOG["19-Band Log Mapping + Gravity Peak Hold"]
+        OSC["Oscilloscope Waveform Downsampler"]
+        VIS["WenampSpectrumView (Dark / Light / viscolor.txt)"]
     end
 
-    WK --> PROC --> AGG --> PRE
-    AV --> PRE
-    PRE --> EQ --> BAL --> LIM
-    LIM --> OUT["System Audio Output"]
+    WK --> PROC --> AGG --> PRE --> EQ --> BAL --> LIM --> OUT["System Audio Output"]
     LIM --> RB
+    AV --> AVEQ --> OUT
+    AVEQ --> RB
     RB --> WIN --> LOG --> VIS
     RB --> OSC --> VIS
 ```
 
-### Detail Spesifikasi DSP
+### Detail Teknis DSP
 1. **10-Band Classic Winamp Frequencies:**
-   - Band 0: `60 Hz` (Low-shelf atau peaking Q=1.41)
-   - Band 1–8: `170 Hz`, `310 Hz`, `600 Hz`, `1000 Hz`, `3000 Hz`, `6000 Hz`, `12000 Hz`, `14000 Hz` (Peaking EQ, Q=1.41)
-   - Band 9: `16000 Hz` (High-shelf atau peaking Q=1.41)
-   - Implementasi filter menggunakan **Transposed Direct Form II** per channel (L/R) dengan *parameter smoothing* saat slider digeser agar tidak terdengar bunyi *zipper/pop*.
-2. **Preamp & Soft Limiter:**
-   - Gain linier $10^{\text{dB}/20}$ dengan soft-clipping `tanh` saat puncak melewati `-0.5 dBFS` sehingga boost bass penuh tidak pecah.
-3. **Zero-Allocation Real-Time Audio Safety:**
-   - `AudioDeviceIOProc` **tidak boleh** melakukan alokasi heap, lock mutex, atau pemanggilan Objective-C/Swift runtime yang blocking.
-   - Update parameter EQ dari UI menggunakan *atomic double-buffered coefficient struct* (atomic swap pointer/generation counter).
-   - Data PCM untuk visualizer ditulis ke **Lock-Free Single-Producer Single-Consumer (SPSC) Ring Buffer** (`UnsafeMutableBufferPointer<Float>`, kapasitas 4096 frames).
-4. **FFT Visualizer Engine (`Accelerate / vDSP`):**
-   - Dijalankan hanya saat `VisualizerView` visible di layar (otomatis pause saat app hidden, window di-shade tanpa mini-vis, atau layar sleep).
-   - Ukuran FFT: `1024` sampel dengan Hann window → menghasilkan 512 bins frekuensi → dipetakan secara logaritmik ke 19 bar (klasik Winamp pixel grid `76×16`) atau 32 bar resolusi halus, lengkap dengan *bar falloff gravity* dan *peak dot falloff* terpisah.
-5. **Format `.eqf` Import/Export:**
-   - Mendukung spesifikasi biner Winamp `.eqf` (`Winamp EQ library file v1.1` header 31 byte + record 268 byte berisi nama preset 257 byte + 10 band byte `0..63` terbalik + 1 preamp byte).
+   - `60 Hz`, `170 Hz`, `310 Hz`, `600 Hz`, `1 kHz`, `3 kHz`, `6 kHz`, `12 kHz`, `14 kHz`, `16 kHz`.
+   - YouTube Music melewati `EqualizerAudioEngine` (Core Audio Process Tap + 10-band RBJ Biquad TDF-II + Preamp + Stereo Balance + soft limiter); audio lokal melewati `LocalAudioPlayer` (`AVAudioUnitEQ` 10-band + Preamp + pan).
+2. **Real-Time Audio Safety:**
+   - `AudioDeviceIOProc` tidak melakukan alokasi heap maupun lock; PCM stereo di-mixdown dan ditulis ke `AudioRingBuffer` (lock-free atomic SPSC).
+3. **FFT Visualizer (`Accelerate / vDSP`):**
+   - `SpectrumAnalyzerEngine` hanya memproses frame saat jendela terlihat (`isVisualizerVisible == true`).
+   - 1024-point real FFT dengan Hann window dipetakan secara logaritmik ke 19 bar (Full Player) dan 8 bar (Window Shade) lengkap dengan gravity decay & peak dots.
+4. **Device Hot-Swap Recovery:**
+   - `EqualizerAudioEngine` merespons perubahan default output device Core Audio; `LocalAudioPlayer` memantau `AVAudioEngineConfigurationChange`, membangun ulang graph `playerNode -> eqNode -> mainMixerNode`, memulihkan gain/balance/EQ, dan melanjutkan dari posisi terakhir.
+5. **Format `.eqf` & Custom Presets:**
+   - `EQFParser` mendukung import/export format biner Winamp v1.1 (`Winamp EQ library file v1.1`, 268-byte preset records) di samping custom preset lokal yang tersimpan di `EqualizerService`.
 
 ---
 
-## 4. Arsitektur `.wsz` Skin Engine & Skinned Extension Windows
+## 4. Sistem Tema Neo-Retro, Layout & `.wsz` Skin Engine
 
-### Alur Loading Skin (Atomic & Fault-Tolerant)
-1. `SkinManager` menerima URL `.wsz` (atau folder default skin).
-2. Ekstrak seluruh isi arsip secara in-memory via `ZIPFoundation` ke dictionary **case-insensitive** (karena banyak skin tahun 1999–2005 menggunakan campuran `MAIN.BMP`, `Main.bmp`, atau berada dalam 1 sub-folder di dalam zip).
-3. Decode gambar dengan `CGImageSource` (toleran terhadap ekstensi `.bmp` yang sebenarnya berisi `.png` atau `.jpg`).
-4. Parse teks konfigurasi:
-   - `pledit.txt`: `Normal`, `Current`, `NormalBG`, `SelectedBG`, `Font`, `MbBG`, `MbFG`.
-   - `viscolor.txt`: 24 warna RGB (index 0: background, 1: dots, 2–17: spectrum top-to-bottom, 18–22: oscilloscope, 23: peak dots).
-   - `region.txt`: polygon clipping masks untuk `[Normal]`, `[WindowShade]`, `[Equalizer]`, `[EqualizerWS]` dengan sanitasi ketat terhadap titik/polygon korup.
-5. Jika aset tertentu absen dalam sebuah `.wsz` (misalnya banyak skin lama tidak punya `gen.bmp` atau `eq_ex.bmp`), `SkinProvider` otomatis melakukan **per-file fallback** ke Default Skin.
-6. Publish `SkinModel` baru secara atomik di `@MainActor`; semua window aktif langsung re-render.
+### Unified Landscape Workstation & Compact Deck (`WenampUnifiedWindow`)
+- **Landscape Workstation (default):** `720×450` logical (`1152×720 pt` pada skala `Normal 1.6×`), terdiri dari:
+  1. `LandscapeMainPlayerView` (`720×80` logical, atau `720×16` pada **Window Shade**).
+  2. `LandscapeEQDrawerView` (`720×112` logical, collapsible lewat tombol `EQ` / `Alt+G`).
+  3. `LandscapeLibraryFrameView` (`720×370` logical, resizable): rail navigasi kiri (`112.5pt`) + satu right-hand pane yang bertukar mulus antara **Catalog**, **Queue**, **Synced Lyrics**, dan **Video / MV**.
+- **Compact Deck Mode:** Melipat seluruh lower Library Frame sehingga hanya menampilkan Main Player (+ EQ Drawer jika dibuka) dalam satu bar ringkas; menekan `ML`, `PL`, `⌘F`, `Alt+Y`, atau `Alt+V` otomatis membuka kembali ke Landscape mode.
+- **Dark / Light / System Theme (`WenampThemeManager`):** Seluruh token di `WenampTokens` bersifat dinamis — *Obsidian Graphite Dark* & *Brushed Silver Light* (termasuk LCD reflective silver-glass `#EBF1F4` + emerald `#0B8A3E` di Light theme).
 
-### Pixel-Perfect Scaling (1× dan Double Size 2×)
-- Seluruh dimensi logika window menggunakan koordinat asli Winamp 2.x:
-  - Main Window: `275 × 116` (Shade: `275 × 14`)
-  - Equalizer Window: `275 × 116` (Shade: `275 × 14`)
-  - Playlist Editor: `275 + 25k` × `116 + 29m` (minimal `275 × 116`, Shade tinggi `14`)
-  - Generic Windows (Media Library / Lyrics / Video): tiled frame via `gen.bmp` dengan ukuran bebas minimum `275 × 116`.
-- Saat Double Size (`2×`) aktif:
-  - Ukuran frame `NSWindow` dikali 2 (`550 × 232`, dst.).
-  - `CALayer` dan `NSGraphicsContext` menggunakan `magnificationFilter = .nearest` / `imageInterpolation = .none` agar setiap piksel 1999 tetap tajam sempurna di Retina display.
-
-### Skinned Media Library & Lyrics (`gen.bmp` + `pledit.txt`)
-Agar fitur YouTube Music (Search, Library, Playlists, Lyrics, Video) tidak merusak estetika Winamp:
-- **Window Chrome:** Dirender menggunakan sprite `gen.bmp` (top-left, top-center title, top-right, left/right borders, bottom borders, close button, active/inactive state) — persis cara Winamp 2.9/5 menampilkan *Media Library* & *Video Window*.
-- **Interior Content:** Menggunakan `NSHostingView` (SwiftUI) atau `NSTableView` (AppKit) yang **di-theme secara dinamis** memakai warna dari `pledit.txt` (`NormalBG`, `Normal`, `Current`, `SelectedBG`) dan font monospace/pixel crisp, sehingga ganti `.wsz` skin otomatis mengubah warna seluruh Media Library & Lyrics!
+### `.wsz` Skin Engine (`WinampSkinEngine`)
+1. `SkinManager` mengekstrak `.wsz` in-memory via `ZIPFoundation` dengan dictionary **case-insensitive** (mendukung folder bersarang dalam arsip).
+2. `SkinParser` membaca bitmap via `CGImageSource` dan mem-parse `pledit.txt`, `viscolor.txt`, `eqgraph`, dan `region.txt` (dengan validasi batas polygon defensif).
+3. `SkinProvider` menyediakan fallback per-aset ke tema default Neo-Retro bila `.wsz` tidak lengkap, lalu mempublikasikan notifikasi `.wenampSkinDidChange` agar seluruh view ter-render ulang atomik.
 
 ---
 
-## 5. Windowing, Magnetic Docking & Focus Model
+## 5. Kontrak Koordinasi Playback Terpadu
 
-```mermaid
-stateDiagram-v2
-    [*] --> Independent
-    Independent --> Snapped: Drag edge within 10px of peer window or screen edge
-    Snapped --> DockedGroup: Mouse Up (record relative offset to MainWindow)
-    DockedGroup --> DockedGroup: Drag MainWindow (moves entire docked cluster)
-    DockedGroup --> Independent: Drag child window beyond snap threshold (break away)
-    DockedGroup --> ShadeTransition: Toggle Shade on any docked window (auto-reflow Y positions)
-    ShadeTransition --> DockedGroup: Reflow complete
-```
-
-Aturan `WinampWindowCoordinator`:
-- **Snap Threshold:** `10 pt` (1×) / `20 pt` (2×) terhadap tepi window lain maupun `screen.visibleFrame`.
-- **Cluster Dragging:** Menggeser `WinampMainWindow` otomatis memindahkan semua window yang terhubung dalam graf kedekatan (*docking graph*) secara serentak tanpa jitter.
-- **Shade Reflow:** Saat Main atau EQ di-roll-up ke Shade Mode (`116 → 14`), window yang ter-dock tepat di bawahnya otomatis naik ke atas agar tidak meninggalkan celah kosong.
-- **Persistence:** Posisi tiap window, status open/closed, status Shade, skala 1×/2×, Always-on-Top, dan skin aktif disimpan dengan debounced JSON/UserDefaults.
-
----
-
-## 6. Kontrak Bridge: Unified Playback & Queue
-
-Untuk menyatukan backend YouTube Music (`sozercan/kaset`) dan Local Audio (`wishval/wamp`) di bawah satu UI Winamp:
+`WenampPlaybackCoordinator` (`Sources/Wenamp/Services/Player/WenampPlaybackCoordinator.swift`) bertindak sebagai **single source of truth** bagi UI, AppleScript, URL Scheme, dan Visualizer:
 
 ```swift
-public enum TrackSource: Sendable, Codable, Equatable {
-    case youtubeMusic(videoId: String)
-    case youtubeVideo(videoId: String)
-    case localFile(url: URL, cueStart: TimeInterval?, cueEnd: TimeInterval?)
+enum WenampTrackSource: Equatable, Sendable {
+    case youtubeMusic(Song)
+    case youtubeVideo(Song)
+    case localFile(LocalTrack)
 }
 
-public struct UnifiedTrack: Identifiable, Sendable, Equatable {
-    public let id: UUID
-    public let source: TrackSource
-    public let title: String
-    public let artist: String
-    public let album: String?
-    public let duration: TimeInterval
-    public let artworkURL: URL?
-    public let bitrateKbps: Int?
-    public let sampleRateKHz: Int?
-    public let isLiked: Bool?
-}
-
-@MainActor
-public protocol PlaybackBackend: AnyObject {
-    func loadAndPlay(_ track: UnifiedTrack) async throws
-    func play() async
-    func pause() async
-    func stop() async
-    func seek(to time: TimeInterval) async
-    func setVolume(_ volume: Float) async
+struct WenampTrack: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let source: WenampTrackSource
+    // Computed unified metadata: title, artist, album, duration,
+    // sourceBadge ("YTM"/"YT"/"FLAC"/"MP3"...), bitrateKbps, sampleRateKHz, isStereo
 }
 ```
 
-### Tanggung Jawab `PlaybackCoordinator` & `WinampPlayerBridge`
-1. **Single Queue Truth:** Menyimpan `[UnifiedTrack]`, indeks aktif, mode Shuffle (`off / standard / smart`), dan Repeat (`off / all / one`).
-2. **Seamless Backend Handoff:** Ketika track berikutnya berpindah jenis sumber (misalnya dari `youtubeMusic` ke `localFile` atau sebaliknya), `PlaybackCoordinator` menghentikan backend lama dan langsung memulai backend baru tanpa memutus UI state atau DSP EQ.
-3. **Kaset Service Passthrough:** Aksi spesifik YouTube Music (Like/Dislike, Start Radio, Add to YTMusic Playlist, Smart Shuffle fetch, Synced Lyrics fetch, Google Sign-In) didelegasikan langsung ke `YTMusicClient`, `LibraryService`, `LyricsService`, dan `AuthService` milik Kaset.
-4. **System Media Integration:** `NowPlayingManager` selalu mengupdate `MPNowPlayingInfoCenter` dan merespons `MPRemoteCommandCenter` (hardware media keys & AirPods) terlepas dari backend mana yang sedang aktif.
+### Tanggung Jawab Utama `WenampPlaybackCoordinator`
+1. **Single Mixed Queue:** Menyimpan `[WenampTrack]`, `currentTrackIndex`, `activeBackend` (`.none` / `.youtube` / `.local`), mode Shuffle (`off / on / smart`), dan Repeat (`off / all / one`).
+2. **Seamless Backend Handoff:** Saat berpindah track antara YouTube Music dan file lokal (`.flac`, `.mp3`, `.cue`), backend sebelumnya dihentikan bersih dan backend baru langsung dijalankan dengan sinkronisasi volume, balance, EQ, dan visualizer tap.
+3. **Video WebView Attachment (`SingletonPlayerWebView`):** `WenampWindowCoordinator.syncSingletonWebViewHost()` memindahkan `WKWebView` secara live tanpa reload antara `hiddenWebViewHost` (audio-only), `LandscapeVideoPaneView` (`Alt+V`), dan `WenampVideoPiPWindow` (floating PiP).
+4. **Unified Automation & System Integration:** `WenampPlaybackCoordinator.shared` dipakai langsung oleh `ScriptCommands.swift` (`Wenamp.sdef`), `WenampAppDelegate.application(_:open:)` (`wenamp://` + Finder file opens), dan `NowPlayingManager`.
 
 ---
 
-## 7. Strategi Pengujian & Verifikasi
+## 6. Strategi Pengujian & Verifikasi (`swift test`)
 
-| Layer | Jenis Pengujian | Cakupan Utama |
-| :--- | :--- | :--- |
-| **`WinampSkinEngine`** | Unit Tests (`swift test`) | Ekstraksi `.wsz`, case-insensitive filename, fallback aset hilang, sanitasi `region.txt` rusak, parsing `viscolor.txt` & `pledit.txt`. |
-| **`AudioDSP`** | Unit Tests + Signal Tests | Stabilitas biquad filter (no NaN/Inf pada sweep 20Hz–20kHz), SPSC ring buffer thread-safety, akurasi FFT pada sine wave sintetis (`440Hz`, `1kHz`), round-trip parser `.eqf`. |
-| **`LocalAudioEngine`** | Unit Tests | Parsing `.cue` (UTF-8 & Shift-JIS/Latin-1, `INDEX 01`), `.m3u`, `.pls`, durasi virtual track. |
-| **`WinampUI`** | Unit Tests + Manual Visual Check | Matematika snapping/docking & shade reflow, grid resize `25×29`, visual inspection pada minimal 5 skin `.wsz` berbeda (termasuk non-rectangular & Double Size 2×). |
-| **End-to-End (macOS)** | Integration Verification | Login Google, play YouTube Music, verifikasi visualizer & 10-band EQ real-time, cabut/colok Bluetooth AirPods saat lagu berjalan, mix queue YouTube Music + FLAC lokal, sleep/wake macOS. |
+| Target Test | Jumlah Test | Cakupan Utama |
+| :--- | :---: | :--- |
+| **`YouTubeAskCoreTests`** | 60 | Wire decoder, JSON depth/width/duplicate-key budgets, strict parser, sanitizer, request builder & profiles, fixture safety. |
+| **`WinampSkinEngineTests`** | 8 | ZIP/nested `.wsz` case-insensitive loader, `viscolor.txt`, `pledit.txt`, `IniParser`, `TextSpriteRenderer`, `region.txt` overflow defense, `WindowDockingGeometry` snap & Shade reflow. |
+| **`LocalAudioEngineTests`** | 6 | Multi-track `.cue` parser, malformed CUE rejection, FLAC embedded `CUESHEET` Vorbis extractor, `#EXTM3U`/`.pls` parser, supported extensions, `LocalAudioPlayer` audio device configuration change recovery. |
+| **`AudioDSPTests`** | 4 | Winamp v1.1 `.eqf` binary round-trip & header validation, lock-free `AudioRingBuffer` stereo mixdown, `SpectrumAnalyzerEngine` 1kHz sine-wave FFT bin accuracy. |
+| **Total** | **78** | **Zero failures, zero Swift 6 compiler warnings.** |

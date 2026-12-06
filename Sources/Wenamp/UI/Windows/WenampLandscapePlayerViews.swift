@@ -22,6 +22,7 @@ final class LandscapePlayerController: NSObject {
     var onToggleShade: (() -> Void)?
     var onMinimizeRequested: (() -> Void)?
     var onOpenSkinSwitcher: (() -> Void)?
+    var onOpenOptionsMenu: ((_ anchor: NSView) -> Void)?
     var onToggleAlwaysOnTop: (() -> Void)?
     var onShowTrackInfo: (() -> Void)?
     var onToggleDoubleSize: (() -> Void)?
@@ -193,7 +194,14 @@ final class LandscapePlayerController: NSObject {
         v.titleBar.onDragMoved = { [weak self] pt in self?.onDragMoved?(pt) }
         v.titleBar.onDragEnded = { [weak self] in self?.onDragEnded?() }
 
-        v.clutterO.actionHandler = { [weak self] in self?.onOpenSkinSwitcher?() }
+        v.clutterO.actionHandler = { [weak self] in
+            guard let self else { return }
+            if let onOpenOptionsMenu = self.onOpenOptionsMenu {
+                onOpenOptionsMenu(self.fullContentView.clutterO)
+            } else {
+                self.onOpenSkinSwitcher?()
+            }
+        }
         v.clutterA.actionHandler = { [weak self] in self?.onToggleAlwaysOnTop?() }
         v.clutterI.actionHandler = { [weak self] in self?.onShowTrackInfo?() }
         v.clutterD.actionHandler = { [weak self] in self?.onToggleDoubleSize?() }
@@ -286,7 +294,7 @@ final class LandscapeMainPlayerView: NSView {
     )
 
     // Clutterbar O A I D V
-    let clutterO = WenampHardwareButton(frame: .zero, style: .clutterKey("O"), accessibilityLabel: "Options and Skins", tooltip: "Skins and Options")
+    let clutterO = WenampHardwareButton(frame: .zero, style: .clutterKey("O"), accessibilityLabel: "Options Menu", tooltip: "Options (Preferences, Skins, Layout)")
     let clutterA = WenampHardwareButton(frame: .zero, style: .clutterKey("A"), accessibilityLabel: "Always on Top", tooltip: "Always on Top (Cmd+T)")
     let clutterI = WenampHardwareButton(frame: .zero, style: .clutterKey("I"), accessibilityLabel: "Track Info", tooltip: "Track Info (Cmd+I)")
     let clutterD = WenampHardwareButton(frame: .zero, style: .clutterKey("D"), accessibilityLabel: "Toggle Large Scale", tooltip: "Toggle Large UI Scale (Cmd+Shift+D)")

@@ -193,6 +193,8 @@ extension Notification.Name {
 @MainActor
 @Observable
 final class WenampPlaybackCoordinator {
+    static weak var shared: WenampPlaybackCoordinator?
+
     let authService: AuthService
     let accountService: AccountService
     let webKitManager: WebKitManager
@@ -265,6 +267,7 @@ final class WenampPlaybackCoordinator {
             self?.handleLocalTrackFinished()
         }
 
+        Self.shared = self
         self.startTimers()
     }
 
@@ -486,19 +489,27 @@ final class WenampPlaybackCoordinator {
         self.playTrack(at: idx)
     }
 
+    func playVideoId(_ videoId: String, isVideo: Bool = false) {
+        let trimmed = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        self.ensureWebViewHostAttached?()
+        Task { @MainActor in
+            if let song = try? await self.ytMusicClient.getSong(videoId: trimmed) {
+                self.playSong(song, isVideo: isVideo)
+            } else {
+                let placeholder = Song.placeholder(videoId: trimmed)
+                self.playSong(placeholder, isVideo: isVideo)
+            }
+        }
+    }
+
     func openURLString(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if let videoId = Self.extractYouTubeVideoId(from: trimmed) {
-            self.ensureWebViewHostAttached?()
-            Task { @MainActor in
-                if let song = try? await self.ytMusicClient.getSong(videoId: videoId) {
-                    self.playSong(song)
-                } else {
-                    let placeholder = Song.placeholder(videoId: videoId)
-                    self.playSong(placeholder)
-                }
-            }
+            let isVideo = trimmed.lowercased().contains("youtube.com") && !trimmed.lowercased().contains("music.youtube.com")
+                || trimmed.lowercased().contains("youtu.be")
+            self.playVideoId(videoId, isVideo: isVideo)
         } else if let url = URL(string: trimmed), url.isFileURL {
             self.enqueueLocalURLs([url], autoPlay: true)
         }

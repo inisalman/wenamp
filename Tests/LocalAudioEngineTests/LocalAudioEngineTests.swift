@@ -106,6 +106,18 @@ struct LocalAudioEngineTests {
         #expect(extracted?.contains("TRACK 01 AUDIO") == true)
     }
 
+    @Test("LocalAudioPlayer recovers safely from audio configuration change while idle")
+    @MainActor
+    func localAudioPlayerHandlesConfigurationChangeSafely() {
+        let player = LocalAudioPlayer()
+        player.setVolume(0.65)
+        player.setBalance(-0.25)
+        player.applyEQ(isEnabled: true, preampDB: 2.0, bandGainsDB: [3, 2, 1, 0, 0, 0, 1, 2, 3, 2])
+        player.handleAudioConfigurationChange()
+        #expect(!player.isPlaying)
+        #expect(player.currentTime == 0)
+    }
+
     private static func u32LE(_ value: UInt32) -> Data {
         Data([
             UInt8(value & 0xFF),

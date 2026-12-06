@@ -10,11 +10,13 @@ import WinampSkinEngine
 final class WenampWindowCoordinator: NSObject {
     private enum PrefKeys {
         static let scaleMode = "wenamp.landscape.scaleMode"
+        static let layoutMode = "wenamp.landscape.layoutMode"
         static let alwaysOnTop = "wenamp.landscape.alwaysOnTop"
         static let showEQ = "wenamp.landscape.showEQ"
     }
 
     let playbackCoordinator: WenampPlaybackCoordinator
+    let lastFMService: LastFMService?
 
     let playerController: LandscapePlayerController
     let eqDrawerController: LandscapeEQDrawerController
@@ -24,6 +26,7 @@ final class WenampWindowCoordinator: NSObject {
     let jumpToFileWindow: JumpToFileWindow
     let skinSwitcherWindow: SkinSwitcherWindow
     let videoPiPWindow: WenampVideoPiPWindow
+    private var preferencesWindow: WenampPreferencesWindow?
     private var aboutWindow: WenampAboutWindow?
 
     private(set) var isAlwaysOnTop: Bool = false
@@ -32,8 +35,9 @@ final class WenampWindowCoordinator: NSObject {
     private var lastCookieFreeMode: Bool?
     private var observers: [NSObjectProtocol] = []
 
-    init(playbackCoordinator: WenampPlaybackCoordinator) {
+    init(playbackCoordinator: WenampPlaybackCoordinator, lastFMService: LastFMService? = nil) {
         self.playbackCoordinator = playbackCoordinator
+        self.lastFMService = lastFMService
 
         self.playerController = LandscapePlayerController(coordinator: playbackCoordinator)
         self.eqDrawerController = LandscapeEQDrawerController(coordinator: playbackCoordinator)
@@ -99,6 +103,103 @@ final class WenampWindowCoordinator: NSObject {
         about.makeKeyAndOrderFront(nil)
     }
 
+    func openPreferences() {
+        let prefs: WenampPreferencesWindow
+        if let existing = self.preferencesWindow {
+            prefs = existing
+        } else {
+            let created = WenampPreferencesWindow(
+                playbackCoordinator: self.playbackCoordinator,
+                lastFMService: self.lastFMService,
+                currentScaleProvider: { [weak self] in self?.unifiedWindow.scaleMode ?? .normal },
+                currentLayoutProvider: { [weak self] in self?.unifiedWindow.layoutMode ?? .landscape },
+                currentAlwaysOnTopProvider: { [weak self] in self?.isAlwaysOnTop ?? false }
+            )
+            created.onSelectTheme = { [weak self] mode in self?.setThemeMode(mode) }
+            created.onSelectScale = { [weak self] mode in self?.setScaleMode(mode) }
+            created.onSelectLayout = { [weak self] mode in self?.setLayoutMode(mode) }
+            created.onToggleAlwaysOnTop = { [weak self] enabled in self?.setAlwaysOnTop(enabled) }
+            created.onOpenSkinSwitcher = { [weak self] in self?.openSkinSwitcher() }
+            created.onOpenGoogleSignIn = { [weak self] in self?.workspaceController.openGoogleSignInFlow() }
+            created.onAccountSwitched = { [weak self] in
+                self?.workspaceController.refreshChromeState()
+                self?.workspaceController.selectSection(self?.workspaceController.activeSection ?? .home, switchToCatalog: false)
+            }
+            self.preferencesWindow = created
+            prefs = created
+        }
+        prefs.level = self.isAlwaysOnTop ? .floating : .modalPanel
+        prefs.applyThemeAppearance()
+        prefs.refreshAll()
+        self.centerModalWindow(prefs, over: self.unifiedWindow)
+        prefs.makeKeyAndOrderFront(nil)
+    }
+
+    func refreshPreferences() {
+        self.preferencesWindow?.refreshAll()
+    }
+
+    func setLayoutMode(_ mode: WenampLayoutMode) {
+        guard self.unifiedWindow.layoutMode != mode else { return }
+        if self.playerController.isShaded {
+            self.playerController.setShaded(false)
+        }
+        self.unifiedWindow.layoutMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: PrefKeys.layoutMode)
+        self.unifiedWindow.relayoutPanels()
+        self.syncSingletonWebViewHost()
+        self.preferencesWindow?.refreshAll()
+    }
+
+    func toggleCompactDeck() {
+        let next: WenampLayoutMode = (self.unifiedWindow.layoutMode == .compactDeck) ? .landscape : .compactDeck
+        self.setLayoutMode(next)
+    }
+
+    private func ensureLandscapeExpanded() {
+        var needsRelayout = false
+        if self.playerController.isShaded {
+            self.playerController.setShaded(false)
+            needsRelayout = true
+        }
+        if self.unifiedWindow.layoutMode == .compactDeck {
+            self.unifiedWindow.layoutMode = .landscape
+            UserDefaults.standard.set(WenampLayoutMode.landscape.rawValue, forKey: PrefKeys.layoutMode)
+            needsRelayout = true
+            self.preferencesWindow?.refreshAll()
+        }
+        if needsRelayout {
+            self.unifiedWindow.relayoutPanels()
+        }
+    }
+
+    func openExternalPlaylistOrAlbum(id: String, title: String) {
+        self.ensureLandscapeExpanded()
+        self.unifiedWindow.makeKeyAndOrderFront(nil)
+        self.workspaceController.openExternalPlaylistOrAlbum(id: id, title: title)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    func openExternalArtist(id: String) {
+        self.ensureLandscapeExpanded()
+        self.unifiedWindow.makeKeyAndOrderFront(nil)
+        self.workspaceController.openExternalArtist(id: id)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    func presentClutterOptionsMenu(from anchor: NSView) {
+        let menu = NSMenu(title: "Options")
+        menu.addItem(self.menuItem("Preferences... (Cmd+,)", #selector(self.mbOpenPreferences)))
+        menu.addItem(self.menuItem("Skin Switcher...", #selector(self.mbOpenSkins)))
+        menu.addItem(.separator())
+        let compactItem = self.menuItem("Compact Deck (Player Only)", #selector(self.mbToggleCompactDeck))
+        compactItem.state = (self.unifiedWindow.layoutMode == .compactDeck) ? .on : .off
+        menu.addItem(compactItem)
+        let themeTitle = WenampThemeManager.shared.isLight ? "Switch to Dark Theme" : "Switch to Light Theme"
+        menu.addItem(self.menuItem(themeTitle, #selector(self.mbToggleTheme)))
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.height + 2), in: anchor)
+    }
+
     func toggleTheme() {
         WenampThemeManager.shared.toggleDarkLight()
     }
@@ -112,6 +213,7 @@ final class WenampWindowCoordinator: NSObject {
         self.jumpToFileWindow.applyThemeAppearance()
         self.skinSwitcherWindow.applyThemeAppearance()
         self.videoPiPWindow.applyThemeAppearance()
+        self.preferencesWindow?.applyThemeAppearance()
         self.aboutWindow?.applyThemeAppearance()
         self.playerController.updateThemeButtonAppearance()
         self.playerController.refreshAll()
@@ -141,6 +243,7 @@ final class WenampWindowCoordinator: NSObject {
             targetMode = .video
         } else if self.workspaceController.paneMode == .video,
                   !self.playerController.isShaded,
+                  self.unifiedWindow.layoutMode == .landscape,
                   self.unifiedWindow.isVisible,
                   hasStreamVideo
         {
@@ -174,40 +277,43 @@ final class WenampWindowCoordinator: NSObject {
     }
 
     func togglePlaylist() {
-        if self.playerController.isShaded {
-            self.playerController.setShaded(false)
-            self.unifiedWindow.relayoutPanels()
+        let wasCompact = (self.unifiedWindow.layoutMode == .compactDeck)
+        self.ensureLandscapeExpanded()
+        if wasCompact {
+            self.workspaceController.setPaneMode(.queue)
+        } else {
+            self.workspaceController.toggleQueuePane()
         }
-        self.workspaceController.toggleQueuePane()
         self.unifiedWindow.syncPlayerToggleLEDs()
     }
 
     func toggleMediaLibrary() {
-        if self.playerController.isShaded {
-            self.playerController.setShaded(false)
-            self.unifiedWindow.relayoutPanels()
-        }
+        self.ensureLandscapeExpanded()
         self.workspaceController.setPaneMode(.catalog)
         self.workspaceController.loadInitialContentIfNeeded()
         self.unifiedWindow.syncPlayerToggleLEDs()
     }
 
     func toggleLyrics() {
-        if self.playerController.isShaded {
-            self.playerController.setShaded(false)
-            self.unifiedWindow.relayoutPanels()
+        let wasCompact = (self.unifiedWindow.layoutMode == .compactDeck)
+        self.ensureLandscapeExpanded()
+        if wasCompact {
+            self.workspaceController.setPaneMode(.lyrics)
+        } else {
+            self.workspaceController.toggleLyricsPane()
         }
-        self.workspaceController.toggleLyricsPane()
         self.unifiedWindow.syncPlayerToggleLEDs()
         self.syncSingletonWebViewHost()
     }
 
     func toggleVideo() {
-        if self.playerController.isShaded {
-            self.playerController.setShaded(false)
-            self.unifiedWindow.relayoutPanels()
+        let wasCompact = (self.unifiedWindow.layoutMode == .compactDeck)
+        self.ensureLandscapeExpanded()
+        if wasCompact {
+            self.workspaceController.setPaneMode(.video)
+        } else {
+            self.workspaceController.toggleVideoPane()
         }
-        self.workspaceController.toggleVideoPane()
         self.unifiedWindow.syncPlayerToggleLEDs()
         self.syncSingletonWebViewHost()
     }
@@ -233,10 +339,7 @@ final class WenampWindowCoordinator: NSObject {
         self.videoPiPWindow.orderOut(nil)
         self.workspaceController.isFloatingPiPActive = false
         if dockToVideoPane {
-            if self.playerController.isShaded {
-                self.playerController.setShaded(false)
-                self.unifiedWindow.relayoutPanels()
-            }
+            self.ensureLandscapeExpanded()
             self.workspaceController.setPaneMode(.video)
         }
         self.syncSingletonWebViewHost()
@@ -266,6 +369,7 @@ final class WenampWindowCoordinator: NSObject {
         self.unifiedWindow.scaleMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: PrefKeys.scaleMode)
         self.unifiedWindow.relayoutPanels()
+        self.preferencesWindow?.refreshAll()
     }
 
     func toggleAlwaysOnTop() {
@@ -279,8 +383,10 @@ final class WenampWindowCoordinator: NSObject {
         self.unifiedWindow.level = level
         self.jumpToFileWindow.level = enabled ? .floating : .modalPanel
         self.skinSwitcherWindow.level = enabled ? .floating : .modalPanel
+        self.preferencesWindow?.level = enabled ? .floating : .modalPanel
         self.aboutWindow?.level = enabled ? .floating : .modalPanel
         self.unifiedWindow.syncPlayerToggleLEDs()
+        self.preferencesWindow?.refreshAll()
     }
 
     private func centerModalWindow(_ modal: NSWindow, over parent: NSWindow) {
@@ -397,15 +503,16 @@ final class WenampWindowCoordinator: NSObject {
             self.toggleTheme()
             return true
         }
+        if mods == [.command], chars == "," {
+            self.openPreferences()
+            return true
+        }
         if mods == [.command], chars == "t" {
             self.toggleAlwaysOnTop()
             return true
         }
         if mods == [.command], chars == "f" {
-            if self.playerController.isShaded {
-                self.playerController.setShaded(false)
-                self.unifiedWindow.relayoutPanels()
-            }
+            self.ensureLandscapeExpanded()
             self.workspaceController.focusSearch()
             return true
         }
@@ -481,6 +588,7 @@ final class WenampWindowCoordinator: NSObject {
         }
         self.playerController.onMinimizeRequested = { [weak self] in self?.unifiedWindow.miniaturize(nil) }
         self.playerController.onOpenSkinSwitcher = { [weak self] in self?.openSkinSwitcher() }
+        self.playerController.onOpenOptionsMenu = { [weak self] anchor in self?.presentClutterOptionsMenu(from: anchor) }
         self.playerController.onToggleAlwaysOnTop = { [weak self] in self?.toggleAlwaysOnTop() }
         self.playerController.onShowTrackInfo = { [weak self] in self?.showTrackInfoAlert() }
         self.playerController.onToggleDoubleSize = { [weak self] in self?.toggleDoubleSize() }
@@ -489,6 +597,7 @@ final class WenampWindowCoordinator: NSObject {
             self?.unifiedWindow.orderOut(nil)
             self?.jumpToFileWindow.orderOut(nil)
             self?.skinSwitcherWindow.orderOut(nil)
+            self?.preferencesWindow?.orderOut(nil)
         }
 
         // Collapsible EQ drawer
@@ -506,6 +615,9 @@ final class WenampWindowCoordinator: NSObject {
         self.workspaceController.onTriggerNativePiP = {
             SingletonPlayerWebView.shared.toggleNativePictureInPicture()
         }
+        self.workspaceController.onAuthStateChanged = { [weak self] in
+            self?.preferencesWindow?.refreshAll()
+        }
 
         // Floating Video PiP window controls
         self.videoPiPWindow.onDockBack = { [weak self] in
@@ -521,10 +633,7 @@ final class WenampWindowCoordinator: NSObject {
         // Popovers
         self.jumpToFileWindow.onSearchYouTubeMusic = { [weak self] query in
             guard let self else { return }
-            if self.playerController.isShaded {
-                self.playerController.setShaded(false)
-                self.unifiedWindow.relayoutPanels()
-            }
+            self.ensureLandscapeExpanded()
             self.workspaceController.focusSearch(withQuery: query)
         }
         self.skinSwitcherWindow.onSkinChanged = { [weak self] in self?.applySkinToAllPanels() }
@@ -650,6 +759,14 @@ final class WenampWindowCoordinator: NSObject {
             self.unifiedWindow.scaleMode = .normal
         }
 
+        if let rawLayout = defaults.string(forKey: PrefKeys.layoutMode),
+           let layout = WenampLayoutMode(rawValue: rawLayout)
+        {
+            self.unifiedWindow.layoutMode = layout
+        } else {
+            self.unifiedWindow.layoutMode = .landscape
+        }
+
         // EQ stays collapsed by default on initial launch per Wenamp Landscape spec
         self.unifiedWindow.showEQ = defaults.object(forKey: PrefKeys.showEQ) as? Bool ?? false
 
@@ -737,10 +854,23 @@ extension WenampWindowCoordinator: NSMenuDelegate {
         scaleMenuItem.submenu = scaleSub
         menu.addItem(scaleMenuItem)
 
+        let layoutMenuItem = NSMenuItem(title: "Window Mode", action: nil, keyEquivalent: "")
+        let layoutSub = NSMenu(title: "Window Mode")
+        for mode in WenampLayoutMode.allCases {
+            let item = NSMenuItem(title: mode.displayName, action: #selector(self.mbSelectLayout(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = (self.unifiedWindow.layoutMode == mode) ? .on : .off
+            layoutSub.addItem(item)
+        }
+        layoutMenuItem.submenu = layoutSub
+        menu.addItem(layoutMenuItem)
+
         let topItem = self.menuItem("Always on Top", #selector(self.mbToggleTop))
         topItem.state = self.isAlwaysOnTop ? .on : .off
         menu.addItem(topItem)
 
+        menu.addItem(self.menuItem("Preferences... (Cmd+,)", #selector(self.mbOpenPreferences)))
         menu.addItem(self.menuItem("Skin Switcher...", #selector(self.mbOpenSkins)))
         menu.addItem(self.menuItem("About Wenamp", #selector(self.mbAbout)))
         menu.addItem(.separator())
@@ -764,8 +894,16 @@ extension WenampWindowCoordinator: NSMenuDelegate {
     @objc private func mbToggleVideo() { self.toggleVideo() }
     @objc private func mbJump() { self.openJumpToFile() }
     @objc private func mbToggleTop() { self.toggleAlwaysOnTop() }
+    @objc private func mbToggleTheme() { self.toggleTheme() }
+    @objc private func mbToggleCompactDeck() { self.toggleCompactDeck() }
+    @objc private func mbOpenPreferences() { self.openPreferences() }
     @objc private func mbOpenSkins() { self.openSkinSwitcher() }
     @objc private func mbAbout() { self.showAboutPanel() }
+    @objc private func mbSelectLayout(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let mode = WenampLayoutMode(rawValue: raw) {
+            self.setLayoutMode(mode)
+        }
+    }
     @objc private func mbSelectScale(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let mode = WenampScaleMode(rawValue: raw) {
             self.setScaleMode(mode)

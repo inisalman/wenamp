@@ -106,6 +106,7 @@ final class LandscapeWorkspaceController: NSObject {
     var onOpenJumpToFile: (() -> Void)?
     var onToggleFloatingPiP: (() -> Void)?
     var onTriggerNativePiP: (() -> Void)?
+    var onAuthStateChanged: (() -> Void)?
 
     init(coordinator: WenampPlaybackCoordinator) {
         self.coordinator = coordinator
@@ -964,6 +965,80 @@ final class LandscapeWorkspaceController: NSObject {
         )
     }
 
+    func openExternalPlaylistOrAlbum(id: String, title: String) {
+        self.setPaneMode(.catalog)
+        self.openPlaylistOrAlbum(id: id, title: title)
+    }
+
+    func openExternalArtist(id: String) {
+        self.setPaneMode(.catalog)
+        self.openedPlaylist = nil
+        self.frameView.openedPlaylist = nil
+        self.fetchTask?.cancel()
+        self.setLoading("Loading artist...")
+        self.fetchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let detail = try await self.coordinator.ytMusicClient.getArtist(id: id)
+                guard !Task.isCancelled else { return }
+                var rows: [MediaLibraryCatalogRow] = detail.songs.map { song in
+                    MediaLibraryCatalogRow(
+                        title: song.title,
+                        artist: song.artistsDisplay.isEmpty ? detail.artist.name : song.artistsDisplay,
+                        album: song.album?.title ?? "Top Songs",
+                        sourceBadge: "YTM",
+                        duration: song.duration ?? 0,
+                        song: song,
+                        localTrack: nil,
+                        isVideo: false,
+                        playlistId: nil,
+                        albumId: nil
+                    )
+                }
+                for album in detail.albums + detail.singles {
+                    rows.append(MediaLibraryCatalogRow(
+                        title: album.title,
+                        artist: detail.artist.name,
+                        album: album.year ?? "Album",
+                        sourceBadge: "YTM",
+                        duration: 0,
+                        song: nil,
+                        localTrack: nil,
+                        isVideo: false,
+                        playlistId: album.id,
+                        albumId: album.id
+                    ))
+                }
+                self.catalogRows = rows
+                self.loadState = .loaded
+                self.frameView.updateCatalog(
+                    rows: rows,
+                    state: .loaded,
+                    emptyHint: "No tracks found for \(detail.artist.name).",
+                    footerSource: "ARTIST: \(detail.artist.name.uppercased())"
+                )
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.setError("Could not open artist: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func openGoogleSignInFlow() {
+        let controller = WenampLoginWindowController(
+            authService: self.coordinator.authService,
+            accountService: self.coordinator.accountService,
+            webKitManager: self.coordinator.webKitManager
+        ) { [weak self] in
+            self?.coordinator.ensureWebViewHostAttached?()
+            self?.refreshChromeState()
+            self?.onAuthStateChanged?()
+            self?.selectSection(self?.activeSection ?? .home, switchToCatalog: false)
+        }
+        self.loginWindowController = controller
+        controller.present()
+    }
+
     private func openPlaylistOrAlbum(id: String, title: String, canDeleteHint: Bool = false) {
         self.setLoading("Loading \"\(title)\"...")
         self.fetchTask = Task { @MainActor [weak self] in
@@ -1608,17 +1683,7 @@ final class LandscapeWorkspaceController: NSObject {
             return
         }
 
-        let controller = WenampLoginWindowController(
-            authService: self.coordinator.authService,
-            accountService: self.coordinator.accountService,
-            webKitManager: self.coordinator.webKitManager
-        ) { [weak self] in
-            self?.coordinator.ensureWebViewHostAttached?()
-            self?.refreshChromeState()
-            self?.selectSection(self?.activeSection ?? .home, switchToCatalog: false)
-        }
-        self.loginWindowController = controller
-        controller.present()
+        self.openGoogleSignInFlow()
     }
 
     @objc private func signOutAction() {
@@ -1627,6 +1692,7 @@ final class LandscapeWorkspaceController: NSObject {
             self.coordinator.playerService.clearPlaybackForSignOut()
             self.coordinator.ensureWebViewHostAttached?()
             self.refreshChromeState()
+            self.onAuthStateChanged?()
         }
     }
 

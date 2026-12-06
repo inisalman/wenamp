@@ -6,7 +6,7 @@ private let errPlayerNotAvailable: Int = -1728
 
 private let playerNotAvailableMessage = "Player service not initialized. Please wait for the app to fully launch."
 
-private let musicDisabledMessage = "YouTube Music is disabled in Kaset's App Mode settings. Change App Mode to enable Music commands."
+private let musicDisabledMessage = "YouTube Music is disabled in Wenamp's App Mode settings. Change App Mode to enable Music commands."
 
 private let invalidVideoIdMessage = "Video ID must be a non-empty string of letters, digits, - and _."
 
@@ -88,6 +88,10 @@ final class PlayCommand: NSScriptCommand {
         }
         logger.info("Executing play command")
         Task { @MainActor in
+            if let coordinator = WenampPlaybackCoordinator.shared {
+                coordinator.play()
+                return
+            }
             guard SettingsManager.shared.appExperience.includesMusic else { return }
             if playerService.hasNoLoadedMusicPlayback, !playerService.queueEntries.isEmpty {
                 await playerService.playFromQueue(at: playerService.currentIndex)
@@ -116,6 +120,12 @@ final class PlayVideoCommand: NSScriptCommand {
             return nil
         }
         logger.info("Executing play video command with ID: \(videoId)")
+        if let coordinator = MainActor.assumeIsolated({ WenampPlaybackCoordinator.shared }) {
+            Task { @MainActor in
+                coordinator.playVideoId(videoId, isVideo: false)
+            }
+            return nil
+        }
         let intent = MainActor.assumeIsolated { playerService.beginMusicPlaybackIntent() }
         Task { @MainActor in
             guard SettingsManager.shared.appExperience.includesMusic else { return }
@@ -136,6 +146,10 @@ final class PauseCommand: NSScriptCommand {
         }
         logger.info("Executing pause command")
         Task { @MainActor in
+            if let coordinator = WenampPlaybackCoordinator.shared {
+                coordinator.pause()
+                return
+            }
             await playerService.pause()
         }
         return nil
@@ -153,6 +167,10 @@ final class PlayPauseCommand: NSScriptCommand {
         }
         logger.info("Executing playPause command")
         Task { @MainActor in
+            if let coordinator = WenampPlaybackCoordinator.shared {
+                coordinator.playPause()
+                return
+            }
             guard SettingsManager.shared.appExperience.includesMusic else { return }
             await playerService.playPause()
         }
@@ -171,6 +189,10 @@ final class NextTrackCommand: NSScriptCommand {
         }
         logger.info("Executing next track command")
         Task { @MainActor in
+            if let coordinator = WenampPlaybackCoordinator.shared {
+                coordinator.next()
+                return
+            }
             await playerService.next()
         }
         return nil
@@ -188,6 +210,10 @@ final class PreviousTrackCommand: NSScriptCommand {
         }
         logger.info("Executing previous track command")
         Task { @MainActor in
+            if let coordinator = WenampPlaybackCoordinator.shared {
+                coordinator.previous()
+                return
+            }
             await playerService.previous()
         }
         return nil
@@ -214,6 +240,10 @@ final class SetVolumeCommand: NSScriptCommand {
         }
         logger.info("Executing setVolume command with value: \(volumeValue)")
         Task { @MainActor in
+            if let coordinator = WenampPlaybackCoordinator.shared {
+                coordinator.setVolume(normalizedVolume)
+                return
+            }
             await playerService.setVolume(normalizedVolume)
         }
         return nil
@@ -231,7 +261,11 @@ final class ToggleShuffleCommand: NSScriptCommand {
         }
         logger.info("Executing toggleShuffle command")
         MainActor.assumeIsolated {
-            playerService.toggleShuffle()
+            if let coordinator = WenampPlaybackCoordinator.shared {
+                coordinator.cycleShuffleMode()
+            } else {
+                playerService.toggleShuffle()
+            }
         }
         return nil
     }
@@ -248,7 +282,11 @@ final class CycleRepeatCommand: NSScriptCommand {
         }
         logger.info("Executing cycleRepeat command")
         MainActor.assumeIsolated {
-            playerService.cycleRepeatMode()
+            if let coordinator = WenampPlaybackCoordinator.shared {
+                coordinator.cycleRepeatMode()
+            } else {
+                playerService.cycleRepeatMode()
+            }
         }
         return nil
     }
@@ -282,8 +320,8 @@ final class GetPlayerInfoCommand: NSScriptCommand {
 
             logger.info("Executing getPlayerInfo command")
 
-            let track = playerService.currentTrack
-            let repeatMode = switch playerService.repeatMode {
+            let coordinator = WenampPlaybackCoordinator.shared
+            let repeatMode = switch (coordinator?.repeatMode ?? playerService.repeatMode) {
             case .off: "off"
             case .all: "all"
             case .one: "one"
@@ -296,18 +334,29 @@ final class GetPlayerInfoCommand: NSScriptCommand {
             }
 
             var info: [String: Any] = [
-                "isPlaying": playerService.isPlaying,
-                "isPaused": playerService.state == .paused,
-                "position": playerService.progress,
-                "duration": playerService.duration,
-                "volume": Int(playerService.volume * 100),
-                "shuffling": playerService.shuffleEnabled,
+                "isPlaying": coordinator?.isPlaying ?? playerService.isPlaying,
+                "isPaused": coordinator?.isPaused ?? (playerService.state == .paused),
+                "position": coordinator?.elapsed ?? playerService.progress,
+                "duration": coordinator?.duration ?? playerService.duration,
+                "volume": Int((coordinator?.volume ?? playerService.volume) * 100),
+                "shuffling": coordinator.map { $0.shuffleMode != .off } ?? playerService.shuffleEnabled,
                 "repeating": repeatMode,
                 "muted": playerService.isMuted,
                 "likeStatus": likeStatus,
             ]
 
-            if let track {
+            if let unifiedTrack = coordinator?.currentTrack {
+                info["currentTrack"] = [
+                    "name": unifiedTrack.title,
+                    "artist": unifiedTrack.artist,
+                    "album": unifiedTrack.album,
+                    "duration": unifiedTrack.duration,
+                    "source": unifiedTrack.sourceBadge,
+                    "videoId": unifiedTrack.song?.videoId ?? "",
+                    "filePath": unifiedTrack.localTrack?.url.path ?? "",
+                    "artworkURL": unifiedTrack.song?.thumbnailURL?.absoluteString ?? "",
+                ]
+            } else if let track = playerService.currentTrack {
                 info["currentTrack"] = [
                     "name": track.title,
                     "artist": track.artistsDisplay,

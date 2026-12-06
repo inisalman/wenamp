@@ -27,6 +27,7 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
     let accountService: AccountService
     let syncedLyricsService: SyncedLyricsService
     let equalizerService: EqualizerService
+    let lastFMService: LastFMService
     let scrobblingCoordinator: ScrobblingCoordinator
     let playbackCoordinator: WenampPlaybackCoordinator
 
@@ -91,6 +92,7 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         self.accountService = account
         self.syncedLyricsService = lyrics
         self.equalizerService = eq
+        self.lastFMService = lastFM
         self.scrobblingCoordinator = scrobbling
         self.playbackCoordinator = WenampPlaybackCoordinator(
             authService: auth,
@@ -125,7 +127,10 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         self.scrobblingCoordinator.startMonitoring()
         self.registerSleepWakeNotifications()
 
-        let coordinator = WenampWindowCoordinator(playbackCoordinator: self.playbackCoordinator)
+        let coordinator = WenampWindowCoordinator(
+            playbackCoordinator: self.playbackCoordinator,
+            lastFMService: self.lastFMService
+        )
         self.windowCoordinator = coordinator
         coordinator.showInitialWindows()
 
@@ -140,6 +145,7 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
             self.windowCoordinator?.syncSingletonWebViewHost()
             self.windowCoordinator?.workspaceController.refreshAll()
             self.windowCoordinator?.workspaceController.loadInitialContentIfNeeded()
+            self.windowCoordinator?.refreshPreferences()
         }
     }
 
@@ -164,6 +170,7 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         SingletonPlayerWebView.shared.endBackgroundMediaControlReassertion()
         SingletonPlayerWebView.shared.reassertMediaControlOverride()
         self.equalizerService.refreshPermissionStatus()
+        self.windowCoordinator?.refreshPreferences()
     }
 
     func application(_: NSApplication, open urls: [URL]) {
@@ -171,8 +178,21 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         for url in urls {
             if url.isFileURL {
                 fileURLs.append(url)
-            } else if let parsed = URLHandler.parse(url), case let .song(videoId) = parsed {
-                self.playbackCoordinator.openURLString(videoId)
+            } else if let parsed = URLHandler.parse(url) {
+                switch parsed {
+                case let .song(videoId):
+                    self.playbackCoordinator.playVideoId(videoId, isVideo: false)
+                    self.windowCoordinator?.showAllCoreWindows()
+                case let .youtubeVideo(videoId):
+                    self.playbackCoordinator.playVideoId(videoId, isVideo: true)
+                    self.windowCoordinator?.showAllCoreWindows()
+                case let .playlist(id):
+                    self.windowCoordinator?.openExternalPlaylistOrAlbum(id: id, title: "Playlist")
+                case let .album(id):
+                    self.windowCoordinator?.openExternalPlaylistOrAlbum(id: id, title: "Album")
+                case let .artist(id):
+                    self.windowCoordinator?.openExternalArtist(id: id)
+                }
             } else {
                 self.playbackCoordinator.openURLString(url.absoluteString)
             }
@@ -202,6 +222,8 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
         appMenu.addItem(self.menuItem("About Wenamp", #selector(self.menuAbout), key: ""))
+        appMenu.addItem(.separator())
+        appMenu.addItem(self.menuItem("Preferences...", #selector(self.menuPreferences), key: ","))
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Wenamp", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: "Quit Wenamp", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -253,6 +275,7 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
         windowMenu.addItem(.separator())
         let doubleItem = self.menuItem("Toggle Large Scale", #selector(self.menuToggleDouble), key: "D")
         windowMenu.addItem(doubleItem)
+        windowMenu.addItem(self.menuItem("Toggle Compact Deck Mode", #selector(self.menuToggleCompactDeck), key: ""))
         let themeToggleItem = self.menuItem("Switch Light / Dark Theme", #selector(self.menuToggleTheme), key: "L")
         windowMenu.addItem(themeToggleItem)
         let themeSubItem = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
@@ -280,6 +303,7 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
     }
 
     @objc private func menuAbout() { self.windowCoordinator?.showAboutPanel() }
+    @objc private func menuPreferences() { self.windowCoordinator?.openPreferences() }
     @objc private func menuOpenFiles() { self.windowCoordinator?.presentOpenFilePicker() }
     @objc private func menuOpenURL() { self.windowCoordinator?.presentAddYouTubeURLPrompt() }
     @objc private func menuTrackInfo() { self.windowCoordinator?.showTrackInfoAlert() }
@@ -295,6 +319,7 @@ final class WenampAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificati
     @objc private func menuToggleLyrics() { self.windowCoordinator?.toggleLyrics() }
     @objc private func menuToggleVideo() { self.windowCoordinator?.toggleVideo() }
     @objc private func menuToggleDouble() { self.windowCoordinator?.toggleDoubleSize() }
+    @objc private func menuToggleCompactDeck() { self.windowCoordinator?.toggleCompactDeck() }
     @objc private func menuToggleTheme() { self.windowCoordinator?.toggleTheme() }
     @objc private func menuSelectTheme(_ sender: NSMenuItem) {
         if let raw = sender.representedObject as? String, let mode = WenampThemeMode(rawValue: raw) {
